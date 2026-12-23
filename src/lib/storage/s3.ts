@@ -10,8 +10,16 @@ import { createHash, randomUUID } from 'crypto';
 import path from 'path';
 
 const endpoint = process.env.S3_ENDPOINT || 'http://localhost:9000';
-const accessKeyId = process.env.S3_ACCESS_KEY || 'minioadmin';
-const secretAccessKey = process.env.S3_SECRET_KEY || 'miniopassword123';
+const accessKeyId =
+  process.env.S3_ACCESS_KEY ||
+  (process.env.NODE_ENV === 'production' ? '' : 'minioadmin');
+const secretAccessKey =
+  process.env.S3_SECRET_KEY ||
+  (process.env.NODE_ENV === 'production' ? '' : 'miniopassword123');
+
+if (process.env.NODE_ENV === 'production' && (!accessKeyId || !secretAccessKey)) {
+  throw new Error('S3_ACCESS_KEY and S3_SECRET_KEY must be configured in production.');
+}
 
 export const s3Client = new S3Client({
   endpoint,

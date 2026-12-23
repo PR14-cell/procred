@@ -3,6 +3,7 @@ import { withErrorHandler, ApiError } from '@/lib/errors/api-error';
 import { requireAuth } from '@/lib/auth/server-auth';
 import { SystemAdminService } from '@/lib/system/system-admin-service';
 import { logAuditEvent } from '@/lib/audit/audit-logger';
+import { assertFreshTotp } from '@/lib/auth/totp-challenge';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,9 +16,10 @@ interface RouteContext {
 // GET /api/v1/admin/system/export/[id]/download - Securely stream backup ZIP archive
 export const GET = withErrorHandler(async (req: Request, context?: RouteContext) => {
   const session = await requireAuth(req, 'system:backup');
+  await assertFreshTotp(req, session.userId);
   const backupId = context?.params.id;
 
-  if (!backupId || backupId.includes('..') || backupId.includes('/') || backupId.includes('\\')) {
+  if (!backupId || !/^[a-zA-Z0-9._-]+$/.test(backupId) || backupId.includes('..')) {
     throw ApiError.badRequest('Invalid backup identifier.');
   }
 

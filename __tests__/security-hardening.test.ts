@@ -935,12 +935,24 @@ describe('Security Hardening Verification Suite (Items 1-5)', () => {
       expect(csp).toContain("default-src 'self'");
       expect(csp).toContain("frame-ancestors 'none'");
       expect(csp).toContain("object-src 'none'");
+      expect(csp).toContain("img-src 'self' data: blob:");
+      expect(csp).not.toContain('unsafe-eval');
 
       // HSTS
       expect(res.headers.get('Strict-Transport-Security')).toContain('max-age=63072000');
 
       // Cache-Control: no-store on /api
       expect(res.headers.get('Cache-Control')).toContain('no-store');
+    });
+
+    it('D.2.1 Asserts CSP header contains img-src with data: and does not contain unsafe-eval', async () => {
+      const req = new NextRequest('http://localhost:3000/login');
+      const res = await middleware(req);
+
+      const csp = res.headers.get('Content-Security-Policy') || '';
+      expect(csp).toContain('img-src');
+      expect(csp).toContain('data:');
+      expect(csp).not.toContain('unsafe-eval');
     });
 
     it('D.3 CSRF Protection: rejects API mutations with mismatched origin, allows matching host and Bearer tokens', async () => {
@@ -1001,6 +1013,42 @@ describe('Security Hardening Verification Suite (Items 1-5)', () => {
   // SECTION G: Authorization & Super Admin Protections
   // =========================================================================
   describe('Section G: Authorization & Super Admin Protections', () => {
+    it('G.0 Resolves provider IDs from the request URL when route context is unavailable', async () => {
+      const provider = await prisma.provider.create({
+        data: {
+          firstName: 'Fallback',
+          lastName: 'Resolver',
+          npiNumber: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+          status: 'active',
+        },
+      });
+
+      const session = await prisma.userSession.create({
+        data: {
+          userId: testUserId,
+          sessionToken: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 3600 * 1000),
+        },
+      });
+      const token = await createSessionToken({
+        userId: testUserId,
+        email: testEmail,
+        role: UserRole.credentialing_specialist,
+        sessionId: session.id,
+      });
+
+      const req = new Request(`http://localhost:3000/api/v1/providers/${provider.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      const res = await getProviderHandler(req);
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.provider.id).toBe(provider.id);
+
+      await prisma.provider.delete({ where: { id: provider.id } });
+    });
+
     it('G.1 Grants pii:reveal strictly to super_admin and admin only', () => {
       expect(hasPermission(UserRole.super_admin, 'pii:reveal')).toBe(true);
       expect(hasPermission(UserRole.admin, 'pii:reveal')).toBe(true);
@@ -1040,7 +1088,7 @@ describe('Security Hardening Verification Suite (Items 1-5)', () => {
       const specReq = new Request(`http://localhost:3000/api/v1/providers/${provider.id}?revealSsn=true`, {
         headers: { Authorization: `Bearer ${specToken}` },
       });
-      const specRes = await getProviderHandler(specReq, { params: { id: provider.id } });
+      const specRes = await getProviderHandler(specReq, { params: Promise.resolve({ id: provider.id }) });
       expect(specRes.status).toBe(403);
 
       // 2. Admin session attempting revealSsn=true -> succeeds and logs pii_reveal
@@ -1061,7 +1109,7 @@ describe('Security Hardening Verification Suite (Items 1-5)', () => {
       const adminReq = new Request(`http://localhost:3000/api/v1/providers/${provider.id}?revealSsn=true`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const adminRes = await getProviderHandler(adminReq, { params: { id: provider.id } });
+      const adminRes = await getProviderHandler(adminReq, { params: Promise.resolve({ id: provider.id }) });
       expect(adminRes.status).toBe(200);
       const adminData = await adminRes.json();
       expect(adminData.provider.ssn).toBe(ssnPlaintext);

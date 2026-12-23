@@ -16,6 +16,7 @@ import {
   computeSha256,
   downloadFromS3,
   deleteFromS3,
+  ensureBucketsExist,
 } from '../src/lib/storage/s3';
 import {
   createDocumentSchema,
@@ -43,6 +44,8 @@ describe('Phase 5: Document Management & Verification Module', () => {
   const dummyPngBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
   beforeAll(async () => {
+    await ensureBucketsExist();
+
     // 1. Create or retrieve specialist user
     const specialistUser = await prisma.user.upsert({
       where: { email: 'phase5_specialist@example.com' },

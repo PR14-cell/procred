@@ -106,7 +106,7 @@ export async function middleware(request: NextRequest) {
           } catch {
             isValidCsrf = false;
           }
-        } else if (secFetchSite === 'same-origin' || secFetchSite === 'same-site') {
+        } else if (secFetchSite === 'same-origin') {
           isValidCsrf = true;
         } else if (referer) {
           try {
@@ -163,10 +163,15 @@ export async function middleware(request: NextRequest) {
           mfaUrl.searchParams.set('step', 'mfa');
           return applySecurityHeaders(NextResponse.redirect(mfaUrl));
         }
-        if (payload.authStage === 'mfa_enrollment_required') {
+        if (payload.authStage === 'mfa_enrollment_required' || payload.authStage === 'mfa_enrollment_optional') {
           const enrollUrl = new URL('/login', request.url);
           enrollUrl.searchParams.set('step', 'setup-mfa');
           return applySecurityHeaders(NextResponse.redirect(enrollUrl));
+        }
+        if (payload.authStage === 'password_change_required') {
+          const pwdUrl = new URL('/login', request.url);
+          pwdUrl.searchParams.set('step', 'change-password');
+          return applySecurityHeaders(NextResponse.redirect(pwdUrl));
         }
       } catch {
         // Pre-auth expired or invalid, fall through to login
@@ -190,10 +195,16 @@ export async function middleware(request: NextRequest) {
       return applySecurityHeaders(NextResponse.redirect(mfaUrl));
     }
 
-    if (payload.authStage === 'mfa_enrollment_required') {
+    if (payload.authStage === 'mfa_enrollment_required' || payload.authStage === 'mfa_enrollment_optional') {
       const enrollUrl = new URL('/login', request.url);
       enrollUrl.searchParams.set('step', 'setup-mfa');
       return applySecurityHeaders(NextResponse.redirect(enrollUrl));
+    }
+
+    if (payload.authStage === 'password_change_required') {
+      const pwdUrl = new URL('/login', request.url);
+      pwdUrl.searchParams.set('step', 'change-password');
+      return applySecurityHeaders(NextResponse.redirect(pwdUrl));
     }
 
     if (payload.authStage !== 'authenticated') {

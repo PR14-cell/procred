@@ -5,6 +5,7 @@ import { withErrorHandler, ApiError } from '@/lib/errors/api-error';
 import { requireAuth, invalidateAllUserSessions } from '@/lib/auth/server-auth';
 import { logAuditEvent } from '@/lib/audit/audit-logger';
 import { assertFreshTotp } from '@/lib/auth/totp-challenge';
+import { getClientIp } from '@/lib/auth/rate-limiter';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,10 +41,11 @@ export const POST = withErrorHandler(
       throw ApiError.forbidden('Only a super_admin can reset MFA for a super_admin account.');
     }
 
+    const body = await req.json().catch(() => ({}));
     // Require fresh TOTP from acting administrator
-    await assertFreshTotp(req, session.userId);
+    await assertFreshTotp(req, session.userId, body);
 
-    const ipAddress = req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || '127.0.0.1';
+    const ipAddress = getClientIp(req);
     const userAgent = req.headers.get('user-agent') || 'unknown';
 
     // Atomically reset MFA state and remove recovery codes

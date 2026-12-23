@@ -234,13 +234,24 @@ export async function dispatchNotification(params: DispatchParams) {
               isOverdue: params.type === 'task_due' && params.message.includes('overdue'),
             });
           }
+        } else if (params.type === 'missing_document') {
+          shouldSendEmail = prefs.missingDocAlerts;
+        } else if (params.type === 'caqh_attestation_due') {
+          shouldSendEmail = prefs.expirationAlerts;
         }
 
         // Fallback email content if specific template wasn't triggered
         if (shouldSendEmail && !emailContent) {
+          const esc = (s: string) =>
+            String(s ?? '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
           emailContent = {
             subject: params.title,
-            html: `<div style="font-family: sans-serif; padding: 20px;"><h3>${params.title}</h3><p>${params.message}</p></div>`,
+            html: `<div style="font-family: sans-serif; padding: 20px;"><h3>${esc(params.title)}</h3><p>${esc(params.message)}</p></div>`,
           };
         }
 

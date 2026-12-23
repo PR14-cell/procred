@@ -16,6 +16,9 @@ interface RouteContext {
 export const GET = withErrorHandler(async (req: Request, context?: RouteContext) => {
   const session = await requireAuth(req, 'documents:read');
   const documentId = context!.params.id;
+  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(documentId)) {
+    throw ApiError.badRequest('Invalid document identifier.');
+  }
 
   const { searchParams } = new URL(req.url);
   const versionId = searchParams.get('versionId');
@@ -89,15 +92,17 @@ export const GET = withErrorHandler(async (req: Request, context?: RouteContext)
     },
   });
 
+  const safeAsciiFileName = targetVersion.fileName.replace(/["\\\r\n]/g, '_');
   const encodedFileName = encodeURIComponent(targetVersion.fileName).replace(/['()]/g, escape);
   const headers = new Headers();
   headers.set('Content-Type', targetVersion.mimeType || 'application/octet-stream');
+  headers.set('X-Content-Type-Options', 'nosniff');
   if (s3Response.contentLength) {
     headers.set('Content-Length', s3Response.contentLength.toString());
   }
   headers.set(
     'Content-Disposition',
-    `attachment; filename="${targetVersion.fileName}"; filename*=UTF-8''${encodedFileName}`
+    `attachment; filename="${safeAsciiFileName}"; filename*=UTF-8''${encodedFileName}`
   );
   headers.set('Cache-Control', 'private, no-cache, no-store, must-revalidate');
 

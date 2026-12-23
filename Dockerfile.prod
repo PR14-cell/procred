@@ -1,0 +1,5 @@
+FROM providercredentialing-app:production
+USER root
+RUN mkdir -p /app/workers /app/backups && chown -R nextjs:nodejs /app/workers /app/backups
+COPY --chown=nextjs:nodejs workers/runner.js /app/workers/runner.js
+USER nextjs

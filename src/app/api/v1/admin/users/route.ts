@@ -83,7 +83,7 @@ export const POST = withErrorHandler(async (req: Request) => {
     if (session.role !== UserRole.super_admin) {
       throw ApiError.forbidden('Only a super_admin can create another super_admin account.');
     }
-    await assertFreshTotp(req, session.userId, data);
+    await assertFreshTotp(req, session.userId, body);
   }
 
   // Check email uniqueness

@@ -140,28 +140,28 @@ export async function getDocuments(options: DocumentFilterOptions = {}) {
     }),
   ]);
 
-  // Global database summary counts across all documents
-  const allDocs = await prisma.document.findMany({
-    select: {
-      status: true,
-      expirationDate: true,
-    },
-  });
+  // Global database summary counts across all documents via DB aggregates
+  const [totalCount, statusGroups, expiringSoonCount, expiredCount] = await Promise.all([
+    prisma.document.count(),
+    prisma.document.groupBy({ by: ['status'], _count: { _all: true } }),
+    prisma.document.count({
+      where: {
+        expirationDate: { gte: todayDateOnly, lte: thirtyDaysOut },
+      },
+    }),
+    prisma.document.count({
+      where: { expirationDate: { lt: todayDateOnly } },
+    }),
+  ]);
 
+  const statusCountMap = new Map(statusGroups.map((g) => [g.status, g._count._all]));
   const summaryCounts = {
-    totalCount: allDocs.length,
-    pendingReviewCount: allDocs.filter((d) => d.status === 'pending_review' || d.status === 'uploaded').length,
-    verifiedCount: allDocs.filter((d) => d.status === 'verified').length,
-    rejectedCount: allDocs.filter((d) => d.status === 'rejected').length,
-    expiringSoonCount: allDocs.filter((d) => {
-      if (!d.expirationDate) return false;
-      const exp = new Date(d.expirationDate);
-      return exp >= todayDateOnly && exp <= thirtyDaysOut;
-    }).length,
-    expiredCount: allDocs.filter((d) => {
-      if (!d.expirationDate) return false;
-      return new Date(d.expirationDate) < todayDateOnly;
-    }).length,
+    totalCount,
+    pendingReviewCount: (statusCountMap.get('pending_review') || 0) + (statusCountMap.get('uploaded') || 0),
+    verifiedCount: statusCountMap.get('verified') || 0,
+    rejectedCount: statusCountMap.get('rejected') || 0,
+    expiringSoonCount,
+    expiredCount,
   };
 
   const totalPages = Math.max(1, Math.ceil(totalItems / limit));
@@ -395,7 +395,7 @@ export async function addDocumentVersion(params: {
   });
 
   if (!existing) {
-    throw new Error('Document not found.');
+    throw ApiError.notFound('Document not found.');
   }
 
   // 1. Validate file payload
@@ -511,7 +511,7 @@ export async function verifyDocument(params: {
   });
 
   if (!existing) {
-    throw new Error('Document not found.');
+    throw ApiError.notFound('Document not found.');
   }
 
   const previousStatus = existing.status;
@@ -753,22 +753,22 @@ export async function deleteDocument(params: {
     throw ApiError.notFound('Document not found.');
   }
 
-  // 1. Delete all version objects from S3 / MinIO
+  // 1. Delete database records atomically FIRST so a DB failure never destroys S3 files
+  await prisma.$transaction([
+    prisma.task.deleteMany({
+      where: { entityType: 'document', entityId: documentId },
+    }),
+    prisma.document.delete({
+      where: { id: documentId },
+    }),
+  ]);
+
+  // 2. Clean up version objects from S3 / MinIO after DB commit
   for (const v of existing.versions) {
     await deleteFromS3({ bucket: v.s3Bucket, key: v.s3Key });
   }
 
-  // 2. Clean up any open scanner or operational tasks associated with this document
-  await prisma.task.deleteMany({
-    where: { entityType: 'document', entityId: documentId },
-  });
-
-  // 3. Delete document record (cascades to document_versions)
-  await prisma.document.delete({
-    where: { id: documentId },
-  });
-
-  // 4. Record immutable audit log
+  // 3. Record immutable audit log
   await logAuditEvent({
     userId: actorId,
     userEmail: actorEmail,

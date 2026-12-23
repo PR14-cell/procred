@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { prisma } from '../src/lib/db/prisma';
 import { ReportService } from '../src/lib/reports/report-service';
 import { createDocumentWithVersion } from '../src/lib/documents/document-service';
+import { ensureBucketsExist } from '../src/lib/storage/s3';
 import { hasPermission } from '../src/lib/auth/rbac';
 import { createSessionToken } from '../src/lib/auth/jwt';
 import { GET as getWorkloadRoute } from '../src/app/api/v1/reports/workload/route';
@@ -21,42 +22,56 @@ describe('Phase 7: Reporting, Analytics & Dashboards Module', () => {
   let testTask: any;
 
   beforeAll(async () => {
+    await ensureBucketsExist();
+
     // 1. Create admin user
     adminUser = await prisma.user.upsert({
       where: { email: 'phase7_admin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.admin,
+      },
       create: {
         email: 'phase7_admin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Alice',
         lastName: 'AdminReport',
-        role: 'admin',
+        role: UserRole.admin,
+        isActive: true,
       },
     });
 
     // 2. Create specialist user
     specialistUser = await prisma.user.upsert({
       where: { email: 'phase7_specialist@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.credentialing_specialist,
+      },
       create: {
         email: 'phase7_specialist@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Bob',
         lastName: 'SpecWorkload',
-        role: 'credentialing_specialist',
+        role: UserRole.credentialing_specialist,
+        isActive: true,
       },
     });
 
     // 3. Create viewer user
     viewerUser = await prisma.user.upsert({
       where: { email: 'phase7_viewer@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.viewer,
+      },
       create: {
         email: 'phase7_viewer@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Valerie',
         lastName: 'Viewer',
-        role: 'viewer',
+        role: UserRole.viewer,
+        isActive: true,
       },
     });
 

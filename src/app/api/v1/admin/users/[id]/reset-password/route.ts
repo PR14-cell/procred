@@ -31,11 +31,13 @@ function generateRandomSecurePassword(): string {
     pwd += allChars[crypto.randomInt(0, allChars.length)];
   }
 
-  // Shuffle
-  return pwd
-    .split('')
-    .sort(() => crypto.randomInt(-1, 2))
-    .join('');
+  // Unbiased Fisher-Yates shuffle using CSPRNG
+  const chars = pwd.split('');
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
 }
 
 // POST /api/v1/admin/users/[id]/reset-password - Admin-initiated password reset
@@ -67,10 +69,15 @@ export const POST = withErrorHandler(
     const temporaryPassword = data.temporaryPassword || generateRandomSecurePassword();
     const newPasswordHash = await bcrypt.hash(temporaryPassword, 12);
 
-    // 1. Update password in database
+    // 1. Update password in database, require password change, and clear lockout
     await prisma.user.update({
       where: { id: targetUserId },
-      data: { passwordHash: newPasswordHash },
+      data: {
+        passwordHash: newPasswordHash,
+        mustChangePassword: true,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
     });
 
     // 2. Invalidate ALL active sessions for this user (DB and cache)

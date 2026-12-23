@@ -79,7 +79,19 @@ export async function getAllQueueMetrics(): Promise<QueueStatusMetrics[]> {
   return metrics;
 }
 
+const ALLOWED_JOB_NAMES: Record<QueueName, readonly string[]> = {
+  'expiration-scanner': ['scan-expirations', 'scan-credential-expirations', 'scan-caqh-attestation'],
+  'enrollment-scanner': ['scan-revalidations', 'scan-followups'],
+  'task-operations': ['scan-overdue-tasks'],
+  'document-scanner': ['scan-missing-documents'],
+  'email-dispatch': ['send-daily-digest'],
+};
+
 export async function triggerJob(queueName: QueueName, jobName: string, data: any = {}) {
+  const allowed = ALLOWED_JOB_NAMES[queueName];
+  if (!allowed || !allowed.includes(jobName)) {
+    throw new Error(`Unsupported job '${jobName}' for queue '${queueName}'.`);
+  }
   const q = getQueue(queueName);
   return await q.add(jobName, { ...data, triggeredAt: new Date().toISOString() });
 }

@@ -1,0 +1,98 @@
+{
+  "name": "provider-credentialing-dockge-deployment",
+  "version": "1.0.1",
+  "releaseDate": "2026-10-29",
+  "targetPlatform": {
+    "os": "TrueNAS SCALE (Dragonfish 24.04+ / Electric Eel 24.10+)",
+    "orchestrator": "Dockge 1.4+",
+    "engine": "Docker Compose v2.20+",
+    "recommendedResources": {
+      "cpuCores": 2,
+      "ramMb": 4096,
+      "storageGb": 50
+    }
+  },
+  "images": {
+    "app": {
+      "repository": "trunasdock/providercredentialing-app",
+      "tag": "1.0.1",
+      "role": "Next.js 16 Web Application & API Server"
+    },
+    "worker": {
+      "repository": "trunasdock/providercredentialing-app",
+      "tag": "1.0.1",
+      "role": "BullMQ Background Expiration Scanner & Email Digest Worker",
+      "sharesImageWith": "app",
+      "command": ["node", "workers/runner.js"]
+    },
+    "migration": {
+      "repository": "providercredentialing-migrations",
+      "tag": "1.0.1",
+      "role": "Prisma CLI and controlled schema migration runner",
+      "command": ["npx", "prisma", "migrate", "deploy"]
+    },
+    "postgres": {
+      "image": "postgres:16-alpine",
+      "role": "Relational Database Engine with Append-Only Audit Triggers"
+    },
+    "redis": {
+      "image": "redis:7-alpine",
+      "role": "In-Memory Session Rate Limiter & Job Queue Broker"
+    },
+    "minio": {
+      "image": "cgr.dev/chainguard/minio:latest",
+      "role": "S3-Compatible Encrypted Document Object Storage"
+    }
+  },
+  "database": {
+    "engine": "PostgreSQL 16",
+    "schema": "public",
+    "migrations": [
+      "20261021000203_init",
+      "20261023073000_add_organization_management",
+      "20261025040000_mandatory_mfa_and_account_security",
+      "20261025100000_add_must_change_password",
+      "20261027100000_add_notification_preferences",
+      "20261027110000_add_audit_immutability_triggers"
+    ],
+    "dualRoleModel": {
+      "adminUser": "credentialing_admin",
+      "appUser": "credentialing_app"
+    }
+  },
+  "persistentVolumes": [
+    {
+      "name": "provider_credentialing_pgdata",
+      "containerPath": "/var/lib/postgresql/data",
+      "description": "PostgreSQL database storage, tables, indexes, and audit logs"
+    },
+    {
+      "name": "provider_credentialing_redisdata",
+      "containerPath": "/data",
+      "description": "Redis append-only persistence file and queue state"
+    },
+    {
+      "name": "provider_credentialing_miniodata",
+      "containerPath": "/data",
+      "description": "Encrypted credential files, licenses, and organization documents"
+    },
+    {
+      "name": "provider_credentialing_backups",
+      "containerPath": "/app/backups",
+      "description": "Coordinated database dumps and object snapshots"
+    }
+  ],
+  "packageContents": [
+    "compose.yaml",
+    ".env.example",
+    "manifest.json",
+    "init-db/01-init-roles.sh",
+    "README.md",
+    "UPGRADE.md",
+    "ROLLBACK.md",
+    "BACKUP-RESTORE.md",
+    "RELEASE-CHECKLIST.md",
+    "CHANGELOG.md",
+    "Dockerfile.migrate (build context file from project root)"
+  ]
+}

@@ -65,6 +65,9 @@ All 6 services run in Docker Compose with explicit network isolation and healthc
   2. `providercredentialing_redisdata`: Redis append-only persistence (`/data`).
   3. `providercredentialing_miniodata`: MinIO encrypted document blobs (`/data`).
   4. `providercredentialing_caddy_data`: TLS certificates and runtime proxy state (`/data`).
+  5. `providercredentialing_backupdata`: System Administration ZIP archives (`/app/backups`).
+
+For host migration, transfer a verified ZIP archive separately from Docker volumes and preserve the original `ENCRYPTION_KEY` in a secure secret manager. The archive intentionally excludes the encryption key and saved login sessions.
 
 > [!CAUTION]
 > Never execute `docker compose down -v` or prune named volumes in production environments.

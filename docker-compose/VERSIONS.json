@@ -1,0 +1,65 @@
+{
+    "$schema":  "http://json-schema.org/draft-07/schema#",
+    "system":  "Provider Credentialing \u0026 Payer Enrollment Management System",
+    "dockgeStackName":  "provider-credentialing",
+    "currentVersion":  "1.0.0",
+    "lastUpdated":  "2026-10-27T01:53:40Z",
+    "targetPlatform":  {
+                           "os":  "TrueNAS SCALE",
+                           "versionsTested":  [
+                                                  "24.04 (Dragonfish)",
+                                                  "24.10 (Electric Eel)"
+                                              ],
+                           "orchestrator":  "Dockge 1.4+",
+                           "composeEngine":  "Docker Compose v2.20+"
+                       },
+    "releases":  [
+                     {
+                         "version":  "1.0.0",
+                         "releaseDate":  "2026-10-27",
+                         "releaseType":  "major",
+                         "status":  "active-production",
+                         "snapshotDirectory":  "docker-compose/v1.0.0",
+                         "images":  {
+                                        "app":  "providercredentialing-app:1.0.0",
+                                        "worker":  "providercredentialing-worker:1.0.0",
+                                        "postgres":  "postgres:16-alpine",
+                                        "redis":  "redis:7-alpine",
+                                        "minio":  "cgr.dev/chainguard/minio:latest"
+                                    },
+                         "database":  {
+                                          "engine":  "PostgreSQL 16",
+                                          "migrations":  [
+                                                             "20261021000203_init",
+                                                             "20261023073000_add_organization_management",
+                                                             "20261025040000_mandatory_mfa_and_account_security",
+                                                             "20261025100000_add_must_change_password"
+                                                         ]
+                                      },
+                         "volumes":  [
+                                         "provider_credentialing_pgdata",
+                                         "provider_credentialing_redisdata",
+                                         "provider_credentialing_miniodata",
+                                         "provider_credentialing_backups"
+                                     ],
+                         "breakingChanges":  [
+
+                                             ],
+                         "rollbackAnchor":  {
+                                                "supported":  false,
+                                                "note":  "Initial baseline production version"
+                                            }
+                     }
+                 ],
+    "upgradePaths":  {
+                         "1.0.0":  {
+                                       "nextSupportedVersions":  [
+                                                                     "1.0.1",
+                                                                     "1.1.0"
+                                                                 ],
+                                       "requiresZfsSnapshot":  true,
+                                       "requiresDataMigration":  false,
+                                       "migrationCommand":  "docker compose --profile tools run --rm migration"
+                                   }
+                     }
+}

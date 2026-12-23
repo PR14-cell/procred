@@ -2,12 +2,15 @@
 services:
   caddy:
     image: caddy:2-alpine
+    restart: unless-stopped
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
       - caddy_data:/data
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN must be set}
     depends_on:
       app:
         condition: service_healthy
@@ -21,6 +24,8 @@ services:
       retries: 3
 
   app:
+    image: trunasdock/providercredentialing-app:1.0.2
+    restart: unless-stopped
     build:
       context: .
       dockerfile: Dockerfile
@@ -28,6 +33,8 @@ services:
       - "3000"
     ports:
       - "127.0.0.1:3000:3000"
+    volumes:
+      - backupdata:/app/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,10 +51,18 @@ services:
       S3_ENDPOINT: http://minio:9000
       S3_ACCESS_KEY: ${MINIO_USER}
       S3_SECRET_KEY: ${MINIO_PASSWORD}
+      S3_BUCKET_CREDENTIALS: ${S3_BUCKET_CREDENTIALS:-credentials}
+      S3_BUCKET_ENROLLMENTS: ${S3_BUCKET_ENROLLMENTS:-enrollments}
+      S3_BUCKET_GENERAL: ${S3_BUCKET_GENERAL:-general}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      ENCRYPTION_KEY_PREVIOUS: ${ENCRYPTION_KEY_PREVIOUS:-}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
       NEXTAUTH_URL: ${NEXTAUTH_URL}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      INITIAL_SETUP_TOKEN: ${INITIAL_SETUP_TOKEN:-}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+      MFA_MANDATORY: ${MFA_MANDATORY:-true}
+      BACKUP_DIR: ${BACKUP_DIR:-/app/backups}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Reverse proxy trust: enables getClientIp to read the first entry of X-Forwarded-For
       # when running behind Caddy, Nginx Proxy Manager, or TrueNAS reverse proxies
       TRUST_PROXY: ${TRUST_PROXY:-true}
@@ -55,6 +70,7 @@ services:
       SMTP_PORT: ${SMTP_PORT}
       SMTP_USER: ${SMTP_USER}
       SMTP_PASS: ${SMTP_PASS}
+      SMTP_FROM: ${SMTP_FROM:-noreply@credentialing.local}
     networks:
       - frontend
       - backend
@@ -67,6 +83,8 @@ services:
       start_period: 30s
 
   worker:
+    image: trunasdock/providercredentialing-app:1.0.2
+    restart: unless-stopped
     build:
       context: .
       dockerfile: Dockerfile
@@ -85,11 +103,16 @@ services:
       S3_ENDPOINT: http://minio:9000
       S3_ACCESS_KEY: ${MINIO_USER}
       S3_SECRET_KEY: ${MINIO_PASSWORD}
+      S3_BUCKET_CREDENTIALS: ${S3_BUCKET_CREDENTIALS:-credentials}
+      S3_BUCKET_ENROLLMENTS: ${S3_BUCKET_ENROLLMENTS:-enrollments}
+      S3_BUCKET_GENERAL: ${S3_BUCKET_GENERAL:-general}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      ENCRYPTION_KEY_PREVIOUS: ${ENCRYPTION_KEY_PREVIOUS:-}
       SMTP_HOST: ${SMTP_HOST}
       SMTP_PORT: ${SMTP_PORT}
       SMTP_USER: ${SMTP_USER}
       SMTP_PASS: ${SMTP_PASS}
+      SMTP_FROM: ${SMTP_FROM:-noreply@credentialing.local}
     networks:
       - backend
     # C6: Worker health check via file-based heartbeat
@@ -100,19 +123,39 @@ services:
       retries: 3
       start_period: 15s
 
+  migration:
+    image: providercredentialing-migrations:1.0.2
+    build:
+      context: .
+      dockerfile: Dockerfile.migrate
+    command: ["migrate", "deploy"]
+    restart: "no"
+    profiles:
+      - tools
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://credentialing_admin:${DB_ADMIN_PASSWORD}@postgres:5432/credentialing
+    networks:
+      - backend
+
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     # Bound to localhost only - not exposed directly to the public internet
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # C1: Init script creates separate app role with limited privileges and protects audit_logs
-      - ./scripts/init-db-roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+      # C1: Init script creates separate app role with DB_APP_PASSWORD and protects audit_logs
+      - ./init-db/01-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
     environment:
       POSTGRES_DB: credentialing
       POSTGRES_USER: credentialing_admin
       POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD}
     networks:
       - backend
     healthcheck:
@@ -123,6 +166,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     # Bound to localhost only - not exposed directly to the public internet
     ports:
       - "127.0.0.1:6379:6379"
@@ -139,6 +183,7 @@ services:
 
   minio:
     image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
     command: server /data --console-address ":9001"
     volumes:
       - miniodata:/data
@@ -166,3 +211,4 @@ volumes:
   redisdata:
   miniodata:
   caddy_data:
+  backupdata:

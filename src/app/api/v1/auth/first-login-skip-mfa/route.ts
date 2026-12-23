@@ -29,6 +29,16 @@ export const POST = withErrorHandler(async (req: Request) => {
     throw ApiError.forbidden('You must change your temporary password before accessing the system.');
   }
 
+  // Enforce mandatory MFA policy server-side — cannot skip when mandatory
+  const mfaSetting = await prisma.systemSetting.findUnique({ where: { key: 'mfa_policy' } });
+  const isMfaMandatory =
+    mfaSetting?.value === 'mandatory' ||
+    process.env.MFA_MANDATORY === 'true' ||
+    !mfaSetting;
+  if (isMfaMandatory && !user.mfaEnabled) {
+    throw ApiError.forbidden('Two-Factor Authentication is mandatory and cannot be skipped.');
+  }
+
   // Create persistent session in database (8 hours)
   const expiresAt = new Date(Date.now() + 8 * 60 * 60 * 1000);
   const sessionRecord = await prisma.userSession.create({

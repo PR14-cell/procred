@@ -91,7 +91,7 @@ export const PATCH = withErrorHandler(
       }
       // Require fresh TOTP verification when changing anyone's role to or from super_admin
       if (data.role === UserRole.super_admin || targetUser.role === UserRole.super_admin) {
-        await assertFreshTotp(req, session.userId, data);
+        await assertFreshTotp(req, session.userId, body);
       }
     }
 

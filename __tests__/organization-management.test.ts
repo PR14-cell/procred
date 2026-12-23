@@ -38,37 +38,55 @@ describe('Provider Group / Organization Management — Many-to-Many Architecture
     // 1. Create or retrieve test users across roles
     superAdminUser = await prisma.user.upsert({
       where: { email: 'org_admin_test@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.super_admin,
+      },
       create: {
         email: 'org_admin_test@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Arthur',
         lastName: 'Admin',
         role: UserRole.super_admin,
+        isActive: true,
       },
     });
 
     credSpecialistUser = await prisma.user.upsert({
       where: { email: 'org_specialist_test@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.credentialing_specialist,
+      },
       create: {
         email: 'org_specialist_test@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Sally',
         lastName: 'Specialist',
         role: UserRole.credentialing_specialist,
+        isActive: true,
       },
     });
 
     viewerUser = await prisma.user.upsert({
       where: { email: 'org_viewer_test@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.viewer,
+      },
       create: {
         email: 'org_viewer_test@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Victor',
         lastName: 'Viewer',
         role: UserRole.viewer,
+        isActive: true,
       },
     });
 
@@ -111,10 +129,10 @@ describe('Provider Group / Organization Management — Many-to-Many Architecture
 
     // 3. Ensure test Payer exists
     testPayer = await prisma.payer.upsert({
-      where: { id: '33333333-3333-3333-3333-333333333333' },
+      where: { id: '33333333-3333-4333-8333-333333333333' },
       update: { isActive: true },
       create: {
-        id: '33333333-3333-3333-3333-333333333333',
+        id: '33333333-3333-4333-8333-333333333333',
         name: 'Aetna Health Fictional',
         shortName: 'AETNA',
         payerType: 'commercial',

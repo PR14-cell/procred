@@ -14,7 +14,13 @@ type LoginStep =
 interface MfaSetupData {
   secret: string;
   qrCodeDataUrl: string;
-  backupCodes: string[];
+}
+
+function getSafeCallbackUrl(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
+    return '/dashboard';
+  }
+  return raw;
 }
 
 function LoginForm() {
@@ -35,9 +41,11 @@ function LoginForm() {
 
   // Setup / Enrollment Data
   const [setupData, setSetupData] = useState<MfaSetupData | null>(null);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [copiedCodes, setCopiedCodes] = useState(false);
 
-  const callbackUrl = searchParams.get('callbackUrl') || '/dashboard';
+  const callbackUrl = getSafeCallbackUrl(searchParams.get('callbackUrl'));
+  const requestedStep = searchParams.get('step');
   const isExpired = searchParams.get('expired') === 'true';
   const isIdleLogout = searchParams.get('reason') === 'inactivity';
 
@@ -45,9 +53,17 @@ function LoginForm() {
     if (isExpired) {
       setError('Your session has expired. Please sign in again.');
     } else if (isIdleLogout) {
-      setError('You were signed out after 15 minutes of inactivity. Please sign in again.');
+      setError('You were signed out due to inactivity. Please sign in again.');
     }
-  }, [isExpired, isIdleLogout]);
+    if (requestedStep === 'mfa') {
+      setStep('mfa_verify');
+    } else if (requestedStep === 'setup-mfa') {
+      loadMfaSetup();
+      setStep('mfa_enroll');
+    } else if (requestedStep === 'change-password') {
+      setStep('password_change');
+    }
+  }, [isExpired, isIdleLogout, requestedStep]);
 
   // Handle Initial Password Submission
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -135,7 +151,13 @@ function LoginForm() {
         throw new Error(data.message || 'Failed to update password.');
       }
 
-      // Advance to optional/recommended MFA selection
+      // Respect server-enforced MFA policy after forced password change
+      if (data.authStage === 'mfa_enrollment_required' || data.mfaMandatory) {
+        await loadMfaSetup();
+        setStep('mfa_enroll');
+        return;
+      }
+
       setStep('mfa_choice');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Password update failed.');
@@ -204,6 +226,8 @@ function LoginForm() {
         throw new Error(data.message || 'MFA enrollment verification failed.');
       }
 
+      setRecoveryCodes(Array.isArray(data.recoveryCodes) ? data.recoveryCodes : []);
+      setCopiedCodes(false);
       setMfaChosen(true);
       setStep('security_confirmed');
     } catch (err: unknown) {
@@ -421,31 +445,6 @@ function LoginForm() {
                   </code>
                 </div>
 
-                {(setupData.backupCodes || []).length > 0 && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Single-Use Recovery Codes (Save these now):
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5 p-2 bg-slate-50 border border-slate-200 rounded font-mono text-xs text-slate-700 select-all">
-                      {(setupData.backupCodes || []).map((code, idx) => (
-                        <span key={idx} className="px-1 py-0.5 bg-white border border-slate-200 rounded text-center">
-                          {code}
-                        </span>
-                      ))}
-                    </div>
-                    <label htmlFor="confirm-saved-codes" className="mt-2 flex items-start gap-2 cursor-pointer text-xs text-slate-600">
-                      <input
-                        id="confirm-saved-codes"
-                        type="checkbox"
-                        checked={copiedCodes}
-                        onChange={(e) => setCopiedCodes(e.target.checked)}
-                        className="mt-0.5 rounded text-blue-600 focus:ring-blue-500 border-slate-300"
-                      />
-                      <span>I have securely written down or saved these 10 recovery codes.</span>
-                    </label>
-                  </div>
-                )}
-
                 <div>
                   <label htmlFor="mfa-enroll-input" className="block text-sm font-medium text-slate-700 mb-1">
                     Enter 6-digit code from authenticator:
@@ -465,7 +464,7 @@ function LoginForm() {
                 <button
                   id="btn-activate-mfa"
                   type="submit"
-                  disabled={loading || !copiedCodes}
+                  disabled={loading}
                   className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg text-sm transition shadow-sm disabled:opacity-50"
                 >
                   {loading ? 'Activating MFA...' : 'Verify Code & Activate MFA'}
@@ -503,11 +502,37 @@ function LoginForm() {
               </div>
             </div>
 
+            {recoveryCodes.length > 0 && (
+              <div className="text-left">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Single-Use Recovery Codes (Save these now — shown only once):
+                </label>
+                <div className="grid grid-cols-2 gap-1.5 p-2 bg-slate-50 border border-slate-200 rounded font-mono text-xs text-slate-700 select-all">
+                  {recoveryCodes.map((code, idx) => (
+                    <span key={idx} className="px-1 py-0.5 bg-white border border-slate-200 rounded text-center">
+                      {code}
+                    </span>
+                  ))}
+                </div>
+                <label htmlFor="confirm-saved-codes" className="mt-2 flex items-start gap-2 cursor-pointer text-xs text-slate-600">
+                  <input
+                    id="confirm-saved-codes"
+                    type="checkbox"
+                    checked={copiedCodes}
+                    onChange={(e) => setCopiedCodes(e.target.checked)}
+                    className="mt-0.5 rounded text-blue-600 focus:ring-blue-500 border-slate-300"
+                  />
+                  <span>I have securely written down or saved these {recoveryCodes.length} recovery codes.</span>
+                </label>
+              </div>
+            )}
+
             <button
               id="btn-go-to-dashboard"
               type="button"
+              disabled={recoveryCodes.length > 0 && !copiedCodes}
               onClick={() => router.push(callbackUrl)}
-              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg text-sm transition shadow-sm"
+              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg text-sm transition shadow-sm disabled:opacity-50"
             >
               Enter Application Dashboard
             </button>

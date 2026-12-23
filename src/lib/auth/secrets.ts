@@ -42,7 +42,7 @@ export function validateJwtSecret(secret?: string): string {
       normalized.includes('your_secret_key')
     ) {
       throw new Error(
-        `NEXTAUTH_SECRET cannot be a known insecure placeholder ('${trimmed}'). Please configure a secure secret.`
+        'NEXTAUTH_SECRET cannot be a known insecure placeholder. Please configure a secure random secret.'
       );
     }
   }

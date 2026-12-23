@@ -11,6 +11,20 @@ export interface AuditLogParams {
 }
 
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const SENSITIVE_AUDIT_KEYS = /(password|totp|secret|token|ssn|taxid|tax_id|recoverycode)/i;
+
+function redactSensitiveAuditData(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactSensitiveAuditData);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+        k,
+        SENSITIVE_AUDIT_KEYS.test(k) ? '[REDACTED]' : redactSensitiveAuditData(v),
+      ])
+    );
+  }
+  return value;
+}
 
 /**
  * Creates an append-only audit log entry.
@@ -30,6 +44,9 @@ export async function logAuditEvent(params: AuditLogParams): Promise<void> {
       ...(!isUserUuid && params.userId ? { userIdentifier: params.userId } : {}),
     };
 
+    const safeChanges = params.changes ? (redactSensitiveAuditData(params.changes) as object) : undefined;
+    const safeMetadata = Object.keys(metadata).length > 0 ? (redactSensitiveAuditData(metadata) as object) : undefined;
+
     try {
       await prisma.auditLog.create({
         data: {
@@ -38,8 +55,8 @@ export async function logAuditEvent(params: AuditLogParams): Promise<void> {
           action: params.action,
           entityType: params.entityType,
           entityId: validEntityId,
-          changes: params.changes ? (params.changes as object) : undefined,
-          metadata: Object.keys(metadata).length > 0 ? (metadata as object) : undefined,
+          changes: safeChanges,
+          metadata: safeMetadata,
         },
       });
     } catch (createErr: any) {
@@ -53,8 +70,8 @@ export async function logAuditEvent(params: AuditLogParams): Promise<void> {
             action: params.action,
             entityType: params.entityType,
             entityId: validEntityId,
-            changes: params.changes ? (params.changes as object) : undefined,
-            metadata: { ...metadata, unlinkedUserId: validUserId } as object,
+            changes: safeChanges,
+            metadata: { ...(safeMetadata as object), unlinkedUserId: validUserId } as object,
           },
         });
       } else {

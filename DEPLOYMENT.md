@@ -27,6 +27,7 @@ ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 # JWT & Authentication
 NEXTAUTH_SECRET=min_32_chars_random_secret_for_session_tokens
 NEXTAUTH_URL=https://credentialing.yourdomain.com
+INITIAL_ADMIN_PASSWORD=unique_password_for_fresh_install_reset_only
 
 # SMTP Email Configuration
 SMTP_HOST=smtp.mailgun.org
@@ -40,7 +41,7 @@ SMTP_FROM=notifications@yourdomain.com
 
 ## 2. Docker Compose Production Deployment
 
-The system is deployed using `docker-compose.yml` with 6 services:
+The system is deployed using `docker-compose.yml` with 6 runtime services and an on-demand migration runner:
 
 ```
 [ Internet ]
@@ -65,50 +66,31 @@ The system is deployed using `docker-compose.yml` with 6 services:
 
 ### Deployment Commands
 ```bash
-# 1. Build and launch all production containers
-docker compose up -d --build
+# Docker Deployment
 
-# 2. Verify all containers reach (healthy) status
+The root `compose.yaml` deploys versioned images from GitHub Container Registry. Set `APP_VERSION` once in `.env`; app, worker, and migrations use the corresponding versioned tags. The worker shares the app image and runs `node workers/runner.js`.
+
+## Local Test
+
+Copy `.env.example` to `.env`, replace every placeholder with a unique value, and keep `COOKIE_SECURE=false` for direct local HTTP. Then run:
+
+```powershell
+docker compose -f compose.yaml -f compose.local.yaml up --build -d
 docker compose ps
-
-# 3. Check health status of all backing services
-curl -f http://127.0.0.1:3000/api/health
+docker compose logs --tail=50 migration app worker
+Invoke-RestMethod http://localhost:3000/api/health
 ```
 
-Expected healthcheck response:
-```json
-{
+The local overlay builds the app, worker, and migration images from this checkout and publishes port 3000.
+
+## Dockge / TrueNAS
+
+1. Copy the project root to the persistent Dockge stack directory and configure `.env` from `.env.example`.
+2. Set `APP_VERSION` to a published release and configure `NEXTAUTH_URL`, `COOKIE_SECURE=true`, and SMTP for the deployment.
+3. Deploy with `docker compose pull` and `docker compose up -d`. The migration runs once and app/worker wait for its success.
+4. Verify `docker compose ps`, the HTTPS `/api/health` endpoint, and the migration/app/worker logs.
+
+GitHub Actions publishes app/worker and migration images to `ghcr.io/pr14-cell` on pushes to `main` and version tags such as `v1.0.3`. See `UPGRADE.md`, `ROLLBACK.md`, and `BACKUP-RESTORE.md` before production changes.
+
+The named volumes `pgdata`, `redisdata`, `miniodata`, and `backups_data` retain database, queue, object-storage, and application backup data across image replacements. Never run `docker compose down -v` or remove these volumes during an upgrade.
   "status": "ok",
-  "services": {
-    "postgres": "ok",
-    "redis": "ok",
-    "minio": "ok"
-  }
-}
-```
-
----
-
-## 3. Persistent Volumes
-
-All persistent application data resides in named Docker volumes:
-- `pgdata`: PostgreSQL database files and immutable audit logs.
-- `redisdata`: Redis BullMQ queue state, metrics, and cache.
-- `miniodata`: Document storage files and encrypted credentials.
-- `caddy_data`: SSL/TLS certificates and ACME account keys.
-
-> [!CAUTION]
-> Never execute `docker compose down -v` or `docker volume prune` in production, as this removes persistent data volumes.
-
----
-
-## 4. Operational Monitoring & Healthchecks
-
-| Service | Health Check Mechanism | Interval | Retries |
-|---|---|---|---|
-| `app` | HTTP GET `/api/health` | 15s | 3 |
-| `worker` | File mtime on `/tmp/worker-heartbeat` (< 30s) | 15s | 3 |
-| `postgres` | `pg_isready -U credentialing_admin` | 10s | 5 |
-| `redis` | `redis-cli -a $REDIS_PASSWORD ping` | 10s | 5 |
-| `minio` | `minio --version` CLI check | 10s | 3 |
-| `caddy` | `caddy version` CLI check | 30s | 3 |

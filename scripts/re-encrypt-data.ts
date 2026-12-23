@@ -68,50 +68,60 @@ async function main() {
     }
   }
 
-  // 3. Re-encrypt User MFA TOTP Secrets
+  // 3. Re-encrypt User MFA TOTP Secrets (active and pending)
   const users = await prisma.user.findMany({
-    where: { totpSecretEncrypted: { not: null } },
-    select: { id: true, totpSecretEncrypted: true },
+    where: {
+      OR: [
+        { totpSecretEncrypted: { not: null } },
+        { mfaPendingSecretEncrypted: { not: null } },
+      ],
+    },
+    select: { id: true, totpSecretEncrypted: true, mfaPendingSecretEncrypted: true },
   });
 
   for (const u of users) {
-    if (u.totpSecretEncrypted) {
-      try {
-        const raw = Buffer.from(u.totpSecretEncrypted);
-        const plaintext = decrypt(raw, 'user.totp_secret');
-        const reEncrypted = encrypt(plaintext, 'user.totp_secret');
-
+    try {
+      const updateData: { totpSecretEncrypted?: Buffer; mfaPendingSecretEncrypted?: Buffer } = {};
+      if (u.totpSecretEncrypted) {
+        const plaintext = decrypt(Buffer.from(u.totpSecretEncrypted), 'user.totp_secret');
+        updateData.totpSecretEncrypted = encrypt(plaintext, 'user.totp_secret');
+      }
+      if (u.mfaPendingSecretEncrypted) {
+        const plaintext = decrypt(Buffer.from(u.mfaPendingSecretEncrypted), 'user.totp_secret');
+        updateData.mfaPendingSecretEncrypted = encrypt(plaintext, 'user.totp_secret');
+      }
+      if (Object.keys(updateData).length > 0) {
         await prisma.user.update({
           where: { id: u.id },
-          data: { totpSecretEncrypted: reEncrypted },
+          data: updateData,
         });
         userCount++;
-      } catch (err) {
-        console.error(`Failed to re-encrypt user ${u.id}:`, err);
       }
+    } catch (err) {
+      console.error(`Failed to re-encrypt user ${u.id}:`, err);
     }
   }
 
-  // 4. Re-encrypt Credential Passwords (if any)
-  const credentials = await prisma.credential.findMany({
+  // 4. Re-encrypt CAQH Profile Passwords (if any)
+  const caqhProfiles = await prisma.caqhProfile.findMany({
     where: { passwordEncrypted: { not: null } },
     select: { id: true, passwordEncrypted: true },
   });
 
-  for (const c of credentials) {
+  for (const c of caqhProfiles) {
     if (c.passwordEncrypted) {
       try {
         const raw = Buffer.from(c.passwordEncrypted);
         const plaintext = decrypt(raw, 'credential.password');
         const reEncrypted = encrypt(plaintext, 'credential.password');
 
-        await prisma.credential.update({
+        await prisma.caqhProfile.update({
           where: { id: c.id },
           data: { passwordEncrypted: reEncrypted },
         });
         credCount++;
       } catch (err) {
-        console.error(`Failed to re-encrypt credential ${c.id}:`, err);
+        console.error(`Failed to re-encrypt CAQH profile ${c.id}:`, err);
       }
     }
   }

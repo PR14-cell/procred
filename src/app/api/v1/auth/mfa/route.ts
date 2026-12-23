@@ -81,7 +81,6 @@ export const GET = withErrorHandler(async (req: Request) => {
   return NextResponse.json({
     secret,
     qrCodeDataUrl,
-    backupCodes: generateBackupCodes(10),
   });
 });
 

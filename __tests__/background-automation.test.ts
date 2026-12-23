@@ -58,37 +58,55 @@ describe('Phase 8: Background Automation, Schedulers & Notifications Module', ()
     // 1. Create synthetic users
     adminUser = await prisma.user.upsert({
       where: { email: 'phase8_admin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: 'admin',
+      },
       create: {
         email: 'phase8_admin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Alice',
         lastName: 'AdminPhase8',
         role: 'admin',
+        isActive: true,
       },
     });
 
     specialistUser = await prisma.user.upsert({
       where: { email: 'phase8_specialist@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: 'credentialing_specialist',
+      },
       create: {
         email: 'phase8_specialist@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Bob',
         lastName: 'SpecialistPhase8',
         role: 'credentialing_specialist',
+        isActive: true,
       },
     });
 
     viewerUser = await prisma.user.upsert({
       where: { email: 'phase8_viewer@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: 'viewer',
+      },
       create: {
         email: 'phase8_viewer@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Valerie',
         lastName: 'ViewerPhase8',
         role: 'viewer',
+        isActive: true,
       },
     });
 

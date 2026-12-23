@@ -87,6 +87,15 @@ export async function sendEmail(options: SendEmailOptions) {
   }
 }
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // ============================================================
 // HTML Email Templates
 // ============================================================
@@ -132,10 +141,10 @@ export function buildCredentialExpirationEmail(params: {
       <h3 style="margin: 0 0 16px 0;">Credential Expiration Notice</h3>
       <p>The following healthcare provider credential requires administrative review or renewal:</p>
       <div class="details">
-        <p style="margin: 4px 0;"><strong>Provider:</strong> ${params.providerName}</p>
-        <p style="margin: 4px 0;"><strong>Credential:</strong> ${params.credentialTitle}</p>
-        <p style="margin: 4px 0;"><strong>Identifier:</strong> ${params.identifier}</p>
-        <p style="margin: 4px 0;"><strong>Expiration Date:</strong> ${params.expirationDate}</p>
+        <p style="margin: 4px 0;"><strong>Provider:</strong> ${escapeHtml(params.providerName)}</p>
+        <p style="margin: 4px 0;"><strong>Credential:</strong> ${escapeHtml(params.credentialTitle)}</p>
+        <p style="margin: 4px 0;"><strong>Identifier:</strong> ${escapeHtml(params.identifier)}</p>
+        <p style="margin: 4px 0;"><strong>Expiration Date:</strong> ${escapeHtml(params.expirationDate)}</p>
       </div>
       <p style="font-size: 14px; color: #475569;">Please log in to the Provider Credentialing portal to initiate verification, upload renewed documentation, or record source verification.</p>
     </div>
@@ -180,10 +189,10 @@ export function buildRevalidationDueEmail(params: {
       <h3 style="margin: 0 0 16px 0;">Payer Revalidation Due Soon</h3>
       <p>An upcoming payer enrollment revalidation deadline requires action to maintain billing privileges:</p>
       <div class="details">
-        <p style="margin: 4px 0;"><strong>Provider:</strong> ${params.providerName}</p>
-        <p style="margin: 4px 0;"><strong>Payer:</strong> ${params.payerName}</p>
-        <p style="margin: 4px 0;"><strong>Revalidation Date:</strong> ${params.revalidationDate}</p>
-        <p style="margin: 4px 0;"><strong>Days Remaining:</strong> ${params.daysRemaining}</p>
+        <p style="margin: 4px 0;"><strong>Provider:</strong> ${escapeHtml(params.providerName)}</p>
+        <p style="margin: 4px 0;"><strong>Payer:</strong> ${escapeHtml(params.payerName)}</p>
+        <p style="margin: 4px 0;"><strong>Revalidation Date:</strong> ${escapeHtml(params.revalidationDate)}</p>
+        <p style="margin: 4px 0;"><strong>Days Remaining:</strong> ${escapeHtml(params.daysRemaining)}</p>
       </div>
       <p style="font-size: 14px; color: #475569;">Please review the enrollment requirements and prepare any necessary revalidation forms or attestation documents.</p>
     </div>
@@ -230,10 +239,10 @@ export function buildTaskAlertEmail(params: {
     <div class="body">
       <h3 style="margin: 0 0 16px 0;">${params.isOverdue ? 'Task Overdue Notice' : 'Task Due Notice'}</h3>
       <div class="details">
-        <p style="margin: 4px 0;"><strong>Task:</strong> ${params.title}</p>
-        <p style="margin: 4px 0;"><strong>Priority:</strong> <span style="text-transform: uppercase;">${params.priority}</span></p>
-        <p style="margin: 4px 0;"><strong>Due Date:</strong> ${params.dueDate}</p>
-        ${params.description ? `<p style="margin: 4px 0;"><strong>Details:</strong> ${params.description}</p>` : ''}
+        <p style="margin: 4px 0;"><strong>Task:</strong> ${escapeHtml(params.title)}</p>
+        <p style="margin: 4px 0;"><strong>Priority:</strong> <span style="text-transform: uppercase;">${escapeHtml(params.priority)}</span></p>
+        <p style="margin: 4px 0;"><strong>Due Date:</strong> ${escapeHtml(params.dueDate)}</p>
+        ${params.description ? `<p style="margin: 4px 0;"><strong>Details:</strong> ${escapeHtml(params.description)}</p>` : ''}
       </div>
       <p style="font-size: 14px; color: #475569;">Please visit your operational work queue to update task progress or mark it complete.</p>
     </div>
@@ -268,9 +277,9 @@ export function buildDailyDigestEmail(params: {
     <tr style="border-bottom: 1px solid #e2e8f0;">
       <td style="padding: 10px; font-size: 12px; font-weight: bold; text-transform: uppercase; color: ${
         item.urgency === 'critical' ? '#dc2626' : item.urgency === 'high' ? '#ea580c' : '#475569'
-      };">${item.urgency}</td>
-      <td style="padding: 10px; font-weight: 600; font-size: 14px;">${item.title}</td>
-      <td style="padding: 10px; font-size: 13px; color: #475569;">${item.detail}</td>
+      };">${escapeHtml(item.urgency)}</td>
+      <td style="padding: 10px; font-weight: 600; font-size: 14px;">${escapeHtml(item.title)}</td>
+      <td style="padding: 10px; font-size: 13px; color: #475569;">${escapeHtml(item.detail)}</td>
     </tr>
   `
     )
@@ -294,10 +303,10 @@ export function buildDailyDigestEmail(params: {
   <div class="card">
     <div class="header">
       <h2 style="margin:0; font-size: 18px;">Provider Credentialing - Daily Operational Digest</h2>
-      <p style="margin: 4px 0 0 0; font-size: 13px; color: #94a3b8;">${params.dateString}</p>
+      <p style="margin: 4px 0 0 0; font-size: 13px; color: #94a3b8;">${escapeHtml(params.dateString)}</p>
     </div>
     <div class="body">
-      <p>Hello ${params.recipientName},</p>
+      <p>Hello ${escapeHtml(params.recipientName)},</p>
       <p>Here is your operational summary of expiring credentials, due payer revalidations, and open tasks requiring attention today:</p>
       ${
         params.items.length > 0

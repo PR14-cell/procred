@@ -33,6 +33,7 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "prisma/**/*.ts",
+    "scripts/**/*.ts",
     "__tests__/**/*.ts",
     "vitest.config.ts",
     "vitest.setup.ts",

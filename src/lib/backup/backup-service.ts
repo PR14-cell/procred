@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { prisma } from '@/lib/db/prisma';
 import { s3Client, S3_BUCKETS } from '@/lib/storage/s3';
 import {
@@ -11,6 +11,20 @@ import {
 } from '@aws-sdk/client-s3';
 import { Readable } from 'stream';
 import AdmZip from 'adm-zip';
+
+const SAFE_BACKUP_ID_REGEX = /^[a-zA-Z0-9._-]+$/;
+
+function resolveSafeBackupPath(backupId: string, suffix = ''): string {
+  if (!backupId || !SAFE_BACKUP_ID_REGEX.test(backupId) || backupId.includes('..')) {
+    throw new Error('Invalid backup identifier.');
+  }
+  const root = path.resolve(getBackupsRoot());
+  const target = path.resolve(root, `${backupId}${suffix}`);
+  if (!target.startsWith(root + path.sep)) {
+    throw new Error('Invalid backup path.');
+  }
+  return target;
+}
 
 export interface BackupManifest {
   id: string;
@@ -110,9 +124,10 @@ export class BackupService {
    */
   static async createCoordinatedBackup(): Promise<BackupManifest> {
     ensureBackupsDir();
-    const timestamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const backupId = `backup_${timestamp}`;
-    const backupDir = path.join(getBackupsRoot(), backupId);
+    const timestamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17);
+    const suffix = crypto.randomBytes(3).toString('hex');
+    const backupId = `backup_${timestamp}_${suffix}`;
+    const backupDir = resolveSafeBackupPath(backupId);
     fs.mkdirSync(backupDir, { recursive: true });
 
     const manifest: BackupManifest = {
@@ -133,7 +148,7 @@ export class BackupService {
         files: [],
       },
       system: {
-        schemaVersion: '20261023073000',
+        schemaVersion: '20261029100000',
         secretsExcluded: true,
         encryptionKeysPreservedSeparately: true,
       },
@@ -144,10 +159,11 @@ export class BackupService {
       const dbDumpPath = path.join(backupDir, 'database.sql');
       let dumpSucceeded = false;
 
-      // Try docker compose pg_dump command
+      // Try docker compose pg_dump command without shell interpolation
       try {
-        const dumpOutput = execSync(
-          'docker compose exec -T postgres pg_dump -U credentialing_admin -d credentialing',
+        const dumpOutput = execFileSync(
+          'docker',
+          ['compose', 'exec', '-T', 'postgres', 'pg_dump', '-U', 'credentialing_admin', '-d', 'credentialing'],
           { maxBuffer: 100 * 1024 * 1024, timeout: 30000, encoding: 'utf8' }
         );
         if (dumpOutput && dumpOutput.length > 100) {
@@ -162,12 +178,15 @@ export class BackupService {
       if (!dumpSucceeded) {
         let fallbackSql = '-- Automated Database Export\nBEGIN;\n';
         const tables = [
+          'taxonomy_codes',
+          'credential_expiration_rules',
+          'system_settings',
           'users',
+          'user_recovery_codes',
           'organizations',
           'providers',
           'locations',
           'payers',
-          'taxonomy_codes',
           'provider_organizations',
           'provider_locations',
           'provider_specialties',
@@ -186,34 +205,47 @@ export class BackupService {
           'verification_history',
           'notifications',
           'notification_preferences',
-          'credential_expiration_rules',
           'audit_logs',
         ];
 
         for (const table of tables) {
-          try {
-            const rows: any[] = await prisma.$queryRawUnsafe(`SELECT * FROM "${table}"`);
-            fallbackSql += `-- Table: ${table} (${rows.length} rows)\n`;
-            if (rows.length > 0) {
-              for (const row of rows) {
-                const keys = Object.keys(row);
-                const cols = keys.map((k) => `"${k}"`).join(', ');
-                const vals = keys
-                  .map((k) => {
-                    const v = row[k];
-                    if (v === null || v === undefined) return 'NULL';
-                    if (v instanceof Date) return `'${v.toISOString()}'`;
-                    if (Buffer.isBuffer(v)) return `'\\x${v.toString('hex')}'`;
-                    if (typeof v === 'object') return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
-                    if (typeof v === 'boolean' || typeof v === 'number') return v;
-                    return `'${String(v).replace(/'/g, "''")}'`;
-                  })
-                  .join(', ');
-                fallbackSql += `INSERT INTO "${table}" (${cols}) VALUES (${vals}) ON CONFLICT DO NOTHING;\n`;
-              }
+          const rows: any[] = await prisma.$queryRawUnsafe(`SELECT * FROM "${table}"`);
+          fallbackSql += `-- Table: ${table} (${rows.length} rows)\n`;
+          if (rows.length > 0) {
+            for (const row of rows) {
+              const keys = Object.keys(row);
+              const cols = keys.map((k) => `"${k}"`).join(', ');
+              const vals = keys
+                .map((k) => {
+                  const v = row[k];
+                  if (v === null || v === undefined) return 'NULL';
+                  if (typeof v === 'bigint') return v.toString();
+                  if (v instanceof Date) return `'${v.toISOString()}'`;
+                  if (Buffer.isBuffer(v)) return `'\\x${v.toString('hex')}'`;
+                  if (v instanceof Uint8Array) return `'\\x${Buffer.from(v).toString('hex')}'`;
+                  if (Array.isArray(v)) {
+                    const inner = v
+                      .map((item) =>
+                        typeof item === 'string'
+                          ? `"${item.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+                          : item
+                      )
+                      .join(',');
+                    return `'{${inner.replace(/'/g, "''")}}'`;
+                  }
+                  if (
+                    typeof v === 'object' &&
+                    typeof (v as { toFixed?: unknown }).toFixed === 'function'
+                  ) {
+                    return String(v);
+                  }
+                  if (typeof v === 'object') return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
+                  if (typeof v === 'boolean' || typeof v === 'number') return v;
+                  return `'${String(v).replace(/'/g, "''")}'`;
+                })
+                .join(', ');
+              fallbackSql += `INSERT INTO "${table}" (${cols}) VALUES (${vals}) ON CONFLICT DO NOTHING;\n`;
             }
-          } catch {
-            // Table might not exist or error, continue safely
           }
         }
         fallbackSql += 'COMMIT;\n';
@@ -234,37 +266,51 @@ export class BackupService {
 
       for (const bucket of bucketsToBackup) {
         try {
-          const listRes = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket }));
-          const objects = listRes.Contents || [];
+          let continuationToken: string | undefined;
+          do {
+            const listRes = await s3Client.send(
+              new ListObjectsV2Command({
+                Bucket: bucket,
+                ContinuationToken: continuationToken,
+              })
+            );
+            const objects = listRes.Contents || [];
 
-          for (const obj of objects) {
-            if (!obj.Key || obj.Key.endsWith('/')) continue;
+            for (const obj of objects) {
+              if (!obj.Key || obj.Key.endsWith('/')) continue;
 
-            try {
-              const getRes = await s3Client.send(
-                new GetObjectCommand({ Bucket: bucket, Key: obj.Key })
-              );
-              if (getRes.Body) {
-                const buffer = await streamToBuffer(getRes.Body as Readable);
-                const localDocPath = path.join(docsDir, bucket, obj.Key);
-                fs.mkdirSync(path.dirname(localDocPath), { recursive: true });
-                fs.writeFileSync(localDocPath, buffer);
+              try {
+                const getRes = await s3Client.send(
+                  new GetObjectCommand({ Bucket: bucket, Key: obj.Key })
+                );
+                if (getRes.Body) {
+                  const buffer = await streamToBuffer(getRes.Body as Readable);
+                  const localDocPath = path.resolve(docsDir, bucket, obj.Key);
+                  if (!localDocPath.startsWith(path.resolve(docsDir) + path.sep)) {
+                    console.warn(`Skipping unsafe S3 key ${bucket}/${obj.Key}`);
+                    continue;
+                  }
+                  fs.mkdirSync(path.dirname(localDocPath), { recursive: true });
+                  fs.writeFileSync(localDocPath, buffer);
 
-                const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-                manifest.documents.files.push({
-                  bucket,
-                  key: obj.Key,
-                  sizeBytes: buffer.length,
-                  sha256,
-                });
+                  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+                  manifest.documents.files.push({
+                    bucket,
+                    key: obj.Key,
+                    sizeBytes: buffer.length,
+                    sha256,
+                  });
 
-                totalDocCount++;
-                totalDocBytes += buffer.length;
+                  totalDocCount++;
+                  totalDocBytes += buffer.length;
+                }
+              } catch (objErr) {
+                console.warn(`Could not snapshot document ${bucket}/${obj.Key}:`, objErr);
               }
-            } catch (objErr) {
-              console.warn(`Could not snapshot document ${bucket}/${obj.Key}:`, objErr);
             }
-          }
+
+            continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+          } while (continuationToken);
         } catch {
           // Bucket might be empty or uninitialized
         }
@@ -336,7 +382,7 @@ export class BackupService {
               databaseSizeBytes: manifest.database?.sizeBytes || 0,
               documentsCount: manifest.documents?.count || 0,
               documentsSizeBytes: manifest.documents?.sizeBytes || 0,
-              isVerified: true,
+              isVerified: false,
             });
             continue;
           }
@@ -376,8 +422,7 @@ export class BackupService {
    * Retrieves single backup manifest.
    */
   static async getBackup(backupId: string): Promise<BackupManifest | null> {
-    const root = getBackupsRoot();
-    const zipPath = path.join(root, `${backupId}.zip`);
+    const zipPath = resolveSafeBackupPath(backupId, '.zip');
     if (fs.existsSync(zipPath)) {
       try {
         const zip = new AdmZip(zipPath);
@@ -390,7 +435,7 @@ export class BackupService {
       }
     }
 
-    const manifestPath = path.join(root, backupId, 'manifest.json');
+    const manifestPath = path.join(resolveSafeBackupPath(backupId), 'manifest.json');
     if (!fs.existsSync(manifestPath)) {
       return null;
     }
@@ -413,7 +458,22 @@ export class BackupService {
       documentsValid: number;
     };
   }> {
-    const backupDir = path.join(getBackupsRoot(), backupId);
+    const zipPath = resolveSafeBackupPath(backupId, '.zip');
+    if (fs.existsSync(zipPath)) {
+      const { SystemAdminService } = await import('@/lib/system/system-admin-service');
+      const result = await SystemAdminService.validateZipArchive(fs.readFileSync(zipPath));
+      return {
+        isValid: result.isValid,
+        errors: result.errors,
+        details: {
+          databaseValid: result.isValid,
+          documentsChecked: result.manifest?.documents?.files?.length || 0,
+          documentsValid: result.stats?.documentsFound || 0,
+        },
+      };
+    }
+
+    const backupDir = resolveSafeBackupPath(backupId);
     const errors: string[] = [];
     const details = {
       databaseValid: false,
@@ -485,8 +545,7 @@ export class BackupService {
    * Bundles backup directory into a .tar.gz archive for secure download.
    */
   static async getBackupArchiveBuffer(backupId: string): Promise<{ buffer: Buffer; fileName: string }> {
-    const root = getBackupsRoot();
-    const zipPath = path.join(root, `${backupId}.zip`);
+    const zipPath = resolveSafeBackupPath(backupId, '.zip');
     if (fs.existsSync(zipPath)) {
       return {
         buffer: fs.readFileSync(zipPath),
@@ -494,21 +553,20 @@ export class BackupService {
       };
     }
 
-    const backupDir = path.join(root, backupId);
+    const backupDir = resolveSafeBackupPath(backupId);
     if (!fs.existsSync(backupDir)) {
       throw new Error(`Backup '${backupId}' not found.`);
     }
 
     const archiveName = `${backupId}.tar.gz`;
-    const archivePath = path.join(getBackupsRoot(), archiveName);
+    const archivePath = resolveSafeBackupPath(backupId, '.tar.gz');
 
-    // Create tar.gz using native tar
+    // Create tar.gz safely via execFileSync (no shell interpolation)
     try {
-      execSync(`tar -czf "${archivePath}" -C "${getBackupsRoot()}" "${backupId}"`, {
+      execFileSync('tar', ['-czf', archivePath, '-C', getBackupsRoot(), backupId], {
         timeout: 30000,
       });
       const buffer = fs.readFileSync(archivePath);
-      // Clean up temporary archive file after reading
       try {
         fs.unlinkSync(archivePath);
       } catch {
@@ -516,10 +574,10 @@ export class BackupService {
       }
       return { buffer, fileName: archiveName };
     } catch {
-      // In case tar fails, create a bundle from files directly
-      const manifest = await this.getBackup(backupId);
-      const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2));
-      return { buffer: manifestBuf, fileName: `${backupId}_manifest.json` };
+      // Fallback to pure-JS ZIP (never mislabel JSON as gzip)
+      const zip = new AdmZip();
+      zip.addLocalFolder(backupDir);
+      return { buffer: zip.toBuffer(), fileName: `${backupId}.zip` };
     }
   }
 
@@ -555,22 +613,31 @@ export class BackupService {
       recoveryPointId = recoveryManifest.id;
     }
 
-    const backupDir = path.join(getBackupsRoot(), backupId);
+    const backupDir = resolveSafeBackupPath(backupId);
     const manifest = (await this.getBackup(backupId))!;
 
     // 4. Restore PostgreSQL Database
-    const dbPath = path.join(backupDir, manifest.database.fileName);
+    const dbPath = path.resolve(backupDir, manifest.database.fileName);
+    if (!dbPath.startsWith(backupDir + path.sep)) {
+      throw new Error('Invalid database dump path in backup manifest.');
+    }
     let dbRestored = false;
 
     try {
-      // Try docker compose psql
-      execSync(
-        `docker compose exec -T postgres psql -U credentialing_admin -d credentialing < "${dbPath}"`,
-        { timeout: 60000, maxBuffer: 100 * 1024 * 1024 }
-      );
-      dbRestored = true;
+      // Try docker compose psql using stdin fd (no shell interpolation)
+      const sqlFd = fs.openSync(dbPath, 'r');
+      try {
+        execFileSync(
+          'docker',
+          ['compose', 'exec', '-T', 'postgres', 'psql', '-U', 'credentialing_admin', '-d', 'credentialing'],
+          { stdio: [sqlFd, 'pipe', 'pipe'], timeout: 60000, maxBuffer: 100 * 1024 * 1024 }
+        );
+        dbRestored = true;
+      } finally {
+        fs.closeSync(sqlFd);
+      }
     } catch {
-      // Fallback: Execute through Prisma if docker compose command piping fails
+      // Fallback: Execute through Prisma if docker compose is unavailable
     }
 
     if (!dbRestored) {

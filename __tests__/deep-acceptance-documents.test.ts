@@ -45,61 +45,91 @@ describe('Deep Unattended Acceptance Test: Document Upload & Admin Deletion Modu
     // 1. Create test users across all RBAC roles
     superAdminUser = await prisma.user.upsert({
       where: { email: 'deep_test_superadmin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.super_admin,
+      },
       create: {
         email: 'deep_test_superadmin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Sarah',
         lastName: 'SuperAdmin',
         role: UserRole.super_admin,
+        isActive: true,
       },
     });
 
     adminUser = await prisma.user.upsert({
       where: { email: 'deep_test_admin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.admin,
+      },
       create: {
         email: 'deep_test_admin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Arthur',
         lastName: 'Admin',
         role: UserRole.admin,
+        isActive: true,
       },
     });
 
     credSpecialistUser = await prisma.user.upsert({
       where: { email: 'deep_test_credspec@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.credentialing_specialist,
+      },
       create: {
         email: 'deep_test_credspec@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Clara',
         lastName: 'CredSpecialist',
         role: UserRole.credentialing_specialist,
+        isActive: true,
       },
     });
 
     enrollSpecialistUser = await prisma.user.upsert({
       where: { email: 'deep_test_enrollspec@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.enrollment_specialist,
+      },
       create: {
         email: 'deep_test_enrollspec@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Evan',
         lastName: 'EnrollSpecialist',
         role: UserRole.enrollment_specialist,
+        isActive: true,
       },
     });
 
     viewerUser = await prisma.user.upsert({
       where: { email: 'deep_test_viewer@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.viewer,
+      },
       create: {
         email: 'deep_test_viewer@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Victor',
         lastName: 'Viewer',
         role: UserRole.viewer,
+        isActive: true,
       },
     });
 
@@ -569,7 +599,7 @@ describe('Deep Unattended Acceptance Test: Document Upload & Admin Deletion Modu
           cookie: `session_token=${credSpecialistToken}`,
         },
         body: JSON.stringify({
-          providerId: '00000000-0000-0000-0000-000000009999',
+          providerId: '00000000-0000-4000-8000-000000009999',
           documentType: 'state_license',
           title: 'Bogus Provider License',
           fileName: 'license.pdf',

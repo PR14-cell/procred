@@ -79,22 +79,33 @@ export const POST = withErrorHandler(async (req: Request) => {
     metadata: { method: 'first_login_flow' },
   });
 
-  // Advance pre-auth session to optional MFA enrollment
+  // Check mandatory MFA policy before deciding the next authentication stage
+  const mfaSetting = await prisma.systemSetting.findUnique({ where: { key: 'mfa_policy' } });
+  const isMfaMandatory =
+    mfaSetting?.value === 'mandatory' ||
+    process.env.MFA_MANDATORY === 'true' ||
+    !mfaSetting;
+  const nextAuthStage = isMfaMandatory && !user.mfaEnabled
+    ? 'mfa_enrollment_required'
+    : 'mfa_enrollment_optional';
+
   const nextPreAuthToken = await createPreAuthToken(
     {
       userId: user.id,
       email: user.email,
       role: user.role,
-      authStage: 'mfa_enrollment_optional',
+      authStage: nextAuthStage,
     },
     '15m'
   );
 
   const response = NextResponse.json({
     success: true,
-    message: 'Password successfully changed. You may now optionally configure Two-Factor Authentication.',
-    authStage: 'mfa_enrollment_optional',
-    preAuthToken: nextPreAuthToken,
+    message: isMfaMandatory && !user.mfaEnabled
+      ? 'Password successfully changed. Mandatory Two-Factor Authentication enrollment is required.'
+      : 'Password successfully changed. You may now optionally configure Two-Factor Authentication.',
+    authStage: nextAuthStage,
+    mfaMandatory: isMfaMandatory,
   });
 
   const cookieExpires = new Date(Date.now() + 15 * 60 * 1000);

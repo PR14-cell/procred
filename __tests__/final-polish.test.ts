@@ -22,40 +22,60 @@ describe('Phase 9: Final Polish, Bulk Operations & Security Hardening Module', (
   let testPayerB: any;
 
   beforeAll(async () => {
+    await prisma.provider.deleteMany({
+      where: {
+        npiNumber: {
+          in: ['9998887701', '9998887702', '9998887703', '9998887704', '9990000001', '9990000002', '9990000003'],
+        },
+      },
+    });
+
     // 1. Create synthetic users
     adminUser = await prisma.user.upsert({
       where: { email: 'phase9_admin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.admin,
+      },
       create: {
         email: 'phase9_admin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Alice',
         lastName: 'AdminPhase9',
-        role: 'admin',
+        role: UserRole.admin,
+        isActive: true,
       },
     });
 
     specialistUser = await prisma.user.upsert({
       where: { email: 'phase9_specialist@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.credentialing_specialist,
+      },
       create: {
         email: 'phase9_specialist@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Bob',
         lastName: 'SpecialistPhase9',
-        role: 'credentialing_specialist',
+        role: UserRole.credentialing_specialist,
+        isActive: true,
       },
     });
 
     viewerUser = await prisma.user.upsert({
       where: { email: 'phase9_viewer@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.viewer,
+      },
       create: {
         email: 'phase9_viewer@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Valerie',
         lastName: 'ViewerPhase9',
-        role: 'viewer',
+        role: UserRole.viewer,
+        isActive: true,
       },
     });
 
@@ -401,6 +421,9 @@ Short,Npi,123,207Q00000X,short@example.com`;
       expect(csp).toContain("default-src 'self'");
       expect(csp).toContain("frame-ancestors 'none'");
       expect(csp).toContain("object-src 'none'");
+      expect(csp).toContain('img-src');
+      expect(csp).toContain('data:');
+      expect(csp).not.toContain('unsafe-eval');
 
       // 2. Anti-clickjacking & MIME sniffing
       expect(headerMap.get('X-Frame-Options')).toBe('DENY');

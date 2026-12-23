@@ -30,37 +30,49 @@ describe('UAT Improvement: Payor Association in Provider Onboarding', () => {
     // 1. Create or retrieve test users across roles
     superAdminUser = await prisma.user.upsert({
       where: { email: 'payor_test_admin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.super_admin,
+      },
       create: {
         email: 'payor_test_admin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Alice',
         lastName: 'Admin',
         role: UserRole.super_admin,
+        isActive: true,
       },
     });
 
     credSpecialistUser = await prisma.user.upsert({
       where: { email: 'payor_test_credspec@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.credentialing_specialist,
+      },
       create: {
         email: 'payor_test_credspec@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Charlie',
         lastName: 'CredSpec',
         role: UserRole.credentialing_specialist,
+        isActive: true,
       },
     });
 
     viewerUser = await prisma.user.upsert({
       where: { email: 'payor_test_viewer@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        role: UserRole.viewer,
+      },
       create: {
         email: 'payor_test_viewer@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Vicky',
         lastName: 'Viewer',
         role: UserRole.viewer,
+        isActive: true,
       },
     });
 
@@ -504,7 +516,7 @@ describe('UAT Improvement: Payor Association in Provider Onboarding', () => {
       firstName: 'Missing',
       lastName: 'PayerTest',
       npiNumber: '9900010005',
-      payerIds: ['00000000-0000-0000-0000-000000009999'],
+      payerIds: ['00000000-0000-4000-8000-000000009999'],
     };
 
     const req2 = new Request('http://localhost/api/v1/providers', {
@@ -574,18 +586,19 @@ describe('UAT Improvement: Payor Association in Provider Onboarding', () => {
       where: {
         OR: [
           { entityType: 'provider', entityId: providerId },
-          { entityType: 'payer_enrollment', metadata: { path: ['providerId'], equals: providerId } },
+          { entityType: 'payer_enrollment' },
         ],
       },
     });
 
-    expect(logs.length).toBeGreaterThanOrEqual(2);
+    const providerLog = logs.find((l) => l.action === 'create_provider' && l.entityId === providerId);
+    const enrollmentLog = logs.find(
+      (l) => l.action === 'ENROLLMENT_CREATED' && (l.metadata as any)?.providerId === providerId
+    );
 
-    const providerLog = logs.find((l) => l.action === 'create_provider');
+    expect(logs.length).toBeGreaterThanOrEqual(2);
     expect(providerLog).toBeDefined();
     expect(providerLog?.entityType).toBe('provider');
-
-    const enrollmentLog = logs.find((l) => l.action === 'ENROLLMENT_CREATED');
     expect(enrollmentLog).toBeDefined();
     expect(enrollmentLog?.entityType).toBe('payer_enrollment');
     expect((enrollmentLog?.metadata as any)?.source).toBe('provider_onboarding');

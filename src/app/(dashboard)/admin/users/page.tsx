@@ -51,6 +51,13 @@ export default function UsersAdminPage() {
   const [temporaryPasswordResult, setTemporaryPasswordResult] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
 
+  // Reset MFA & Step-Up TOTP State
+  const [resetMfaTarget, setResetMfaTarget] = useState<UserItem | null>(null);
+  const [resetMfaTotp, setResetMfaTotp] = useState('');
+  const [resettingMfa, setResettingMfa] = useState(false);
+  const [createTotpCode, setCreateTotpCode] = useState('');
+  const [editTotpCode, setEditTotpCode] = useState('');
+
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const fetchUsers = useCallback(async () => {
@@ -92,8 +99,14 @@ export default function UsersAdminPage() {
     try {
       const res = await fetch('/api/v1/admin/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(createForm),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(createTotpCode.trim() ? { 'x-totp-code': createTotpCode.trim() } : {}),
+        },
+        body: JSON.stringify({
+          ...createForm,
+          ...(createTotpCode.trim() ? { totpCode: createTotpCode.trim() } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -102,6 +115,7 @@ export default function UsersAdminPage() {
       setNotice({ type: 'success', text: `User ${createForm.email} created successfully.` });
       setShowCreateModal(false);
       setCreateForm({ email: '', password: '', firstName: '', lastName: '', role: 'viewer' });
+      setCreateTotpCode('');
       fetchUsers();
     } catch (err: unknown) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Error creating user' });
@@ -116,6 +130,7 @@ export default function UsersAdminPage() {
       role: u.role,
       isActive: u.isActive,
     });
+    setEditTotpCode('');
     setShowEditModal(true);
   };
 
@@ -126,8 +141,14 @@ export default function UsersAdminPage() {
     try {
       const res = await fetch(`/api/v1/admin/users/${selectedUser.id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editForm),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(editTotpCode.trim() ? { 'x-totp-code': editTotpCode.trim() } : {}),
+        },
+        body: JSON.stringify({
+          ...editForm,
+          ...(editTotpCode.trim() ? { totpCode: editTotpCode.trim() } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -135,6 +156,7 @@ export default function UsersAdminPage() {
       }
       setNotice({ type: 'success', text: `User ${selectedUser.email} updated successfully.` });
       setShowEditModal(false);
+      setEditTotpCode('');
       fetchUsers();
     } catch (err: unknown) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Error updating user' });
@@ -185,6 +207,34 @@ export default function UsersAdminPage() {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Password reset failed' });
     } finally {
       setResetting(false);
+    }
+  };
+
+  const handleExecuteResetMfa = async () => {
+    if (!resetMfaTarget) return;
+    setNotice(null);
+    try {
+      setResettingMfa(true);
+      const res = await fetch(`/api/v1/admin/users/${resetMfaTarget.id}/reset-mfa`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(resetMfaTotp.trim() ? { 'x-totp-code': resetMfaTotp.trim() } : {}),
+        },
+        body: JSON.stringify(resetMfaTotp.trim() ? { totpCode: resetMfaTotp.trim() } : {}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || 'MFA reset failed');
+      }
+      setNotice({ type: 'success', text: `MFA reset for ${resetMfaTarget.email}. Sessions revoked.` });
+      setResetMfaTarget(null);
+      setResetMfaTotp('');
+      fetchUsers();
+    } catch (err: unknown) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'MFA reset failed' });
+    } finally {
+      setResettingMfa(false);
     }
   };
 
@@ -351,6 +401,15 @@ export default function UsersAdminPage() {
                     >
                       Reset Pwd
                     </button>
+                    <button
+                      onClick={() => {
+                        setResetMfaTarget(u);
+                        setResetMfaTotp('');
+                      }}
+                      className="px-2 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded border border-rose-300"
+                    >
+                      Reset MFA
+                    </button>
                   </td>
                 </tr>
               ))
@@ -449,6 +508,22 @@ export default function UsersAdminPage() {
                   <option value="viewer">Viewer</option>
                 </select>
               </div>
+              {createForm.role === 'super_admin' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Your 6-digit Authenticator Code (required for Super Admin)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={createTotpCode}
+                    onChange={(e) => setCreateTotpCode(e.target.value)}
+                    placeholder="123456"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono tracking-widest"
+                  />
+                </div>
+              )}
               <div className="flex justify-end space-x-2 pt-3">
                 <button
                   type="button"
@@ -514,6 +589,23 @@ export default function UsersAdminPage() {
                   <option value="viewer">Viewer</option>
                 </select>
               </div>
+              {(editForm.role === 'super_admin' || selectedUser.role === 'super_admin') &&
+                editForm.role !== selectedUser.role && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Your 6-digit Authenticator Code (required for Super Admin role change)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={6}
+                      value={editTotpCode}
+                      onChange={(e) => setEditTotpCode(e.target.value)}
+                      placeholder="123456"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono tracking-widest"
+                    />
+                  </div>
+                )}
               <div className="flex items-center space-x-2 pt-1">
                 <input
                   type="checkbox"
@@ -599,6 +691,49 @@ export default function UsersAdminPage() {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Admin Reset MFA Modal */}
+      {resetMfaTarget && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Admin MFA Reset</h2>
+            <p className="text-xs text-slate-600">
+              Reset authenticator MFA for <strong>{resetMfaTarget.email}</strong>. All active sessions will be revoked and they must re-enroll at next sign-in.
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Your fresh 6-digit Authenticator Code:
+              </label>
+              <input
+                type="text"
+                maxLength={6}
+                value={resetMfaTotp}
+                onChange={(e) => setResetMfaTotp(e.target.value)}
+                placeholder="123456"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono tracking-widest text-center"
+              />
+            </div>
+            <div className="flex justify-end space-x-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setResetMfaTarget(null)}
+                disabled={resettingMfa}
+                className="px-4 py-2 border border-slate-300 text-slate-700 text-xs rounded-lg hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleExecuteResetMfa}
+                disabled={resettingMfa}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white text-xs font-medium rounded-lg"
+              >
+                {resettingMfa ? 'Resetting...' : 'Verify & Reset MFA'}
+              </button>
+            </div>
           </div>
         </div>
       )}

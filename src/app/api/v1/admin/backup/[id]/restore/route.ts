@@ -35,8 +35,8 @@ export const POST = withErrorHandler(
     const session = await requireAuth(req, 'system:restore');
     const backupId = context?.params.id;
 
-    if (!backupId) {
-      throw ApiError.badRequest('Backup ID is required.');
+    if (!backupId || !/^[a-zA-Z0-9._-]+$/.test(backupId) || backupId.includes('..')) {
+      throw ApiError.badRequest('Invalid backup ID.');
     }
 
     const body = await req.json().catch(() => ({}));

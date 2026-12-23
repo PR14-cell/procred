@@ -1,6 +1,7 @@
 import { Worker, Job } from 'bullmq';
 import fs from 'fs';
 import { bullRedisConnection } from '../src/lib/queue/expiration-queue';
+import { checkRedisHealth } from '../src/lib/queue/redis';
 import {
   runCredentialExpirationScanner,
   runCaqhAttestationScanner,
@@ -77,7 +78,7 @@ export function startAllWorkers() {
       if (job.name === 'send-daily-digest') {
         return await runDailyDigestGenerator();
       }
-      return { status: 'processed', job: job.name };
+      throw new Error(`Unsupported email-dispatch job name: ${job.name}`);
     },
     { connection: bullRedisConnection, concurrency: 2 }
   );
@@ -87,11 +88,17 @@ export function startAllWorkers() {
   for (const w of workers) {
     w.on('completed', (job) => console.log(`[Worker] Job ${job.name} (${job.id}) completed successfully.`));
     w.on('failed', (job, err) => console.error(`[Worker] Job ${job?.name} (${job?.id}) FAILED:`, err.message));
+    w.on('error', (err) => console.error('[Worker] Redis/Worker error:', err.message));
   }
 
-  // Heartbeat loop for container health check
-  const heartbeatInterval = setInterval(updateHeartbeat, 5000);
-  updateHeartbeat();
+  // Heartbeat loop only reports healthy when Redis is actually reachable
+  const beat = () => {
+    void checkRedisHealth().then((ok) => {
+      if (ok) updateHeartbeat();
+    });
+  };
+  const heartbeatInterval = setInterval(beat, 5000);
+  beat();
 
   console.log('[WorkerRunner] All 5 BullMQ Workers active and listening.');
 

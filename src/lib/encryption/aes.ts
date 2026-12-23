@@ -54,12 +54,10 @@ export function getPreviousEncryptionKey(): Buffer | null {
 function getDecryptionKeys(): Buffer[] {
   const primary = getEncryptionKey();
   const keys = [primary];
-  try {
-    const prev = getPreviousEncryptionKey();
-    if (prev && !prev.equals(primary)) {
-      keys.push(prev);
-    }
-  } catch {}
+  const prev = getPreviousEncryptionKey();
+  if (prev && !prev.equals(primary)) {
+    keys.push(prev);
+  }
   return keys;
 }
 
@@ -113,10 +111,10 @@ export function decrypt(encryptedBuffer: Buffer, context?: string): string {
     const authTag = encryptedBuffer.subarray(1 + IV_LENGTH, 1 + IV_LENGTH + AUTH_TAG_LENGTH);
     const ciphertext = encryptedBuffer.subarray(1 + IV_LENGTH + AUTH_TAG_LENGTH);
 
-    // If context is explicitly provided, test that context first, then fall back to uncontexted.
+    // If context is explicitly provided, require that exact context AAD.
     // If context is omitted, test without AAD first, then test standard known contexts.
     const contextsToTry: Array<string | undefined> =
-      context !== undefined ? [context, undefined] : [undefined, ...STANDARD_CONTEXTS];
+      context !== undefined ? [context] : [undefined, ...STANDARD_CONTEXTS];
 
     for (const ctx of contextsToTry) {
       for (const key of keys) {

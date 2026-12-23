@@ -18,8 +18,8 @@ export const GET = withErrorHandler(
 
     const backupId = context?.params.id;
 
-    if (!backupId) {
-      throw ApiError.badRequest('Backup ID is required.');
+    if (!backupId || !/^[a-zA-Z0-9._-]+$/.test(backupId) || backupId.includes('..')) {
+      throw ApiError.badRequest('Invalid backup ID.');
     }
 
     const manifest = await BackupService.getBackup(backupId);

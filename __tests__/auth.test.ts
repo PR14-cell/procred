@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   generateTotpSecret,
   generateTotpUri,
@@ -8,6 +8,9 @@ import {
 import { authenticator } from 'otplib';
 import { createSessionToken, verifySessionToken } from '@/lib/auth/jwt';
 import { UserRole } from '@prisma/client';
+import { NextRequest } from 'next/server';
+import { middleware } from '@/middleware';
+import { getSessionCookieOptions, isSecureContext } from '@/lib/auth/cookies';
 
 describe('Auth & Session Foundation', () => {
   it('should generate valid TOTP secrets, create valid OTP tokens, and verify them', () => {
@@ -58,5 +61,54 @@ describe('Auth & Session Foundation', () => {
     const invalidToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.invalid.signature';
     const decoded = await verifySessionToken(invalidToken);
     expect(decoded).toBeNull();
+  });
+
+  it('should send the application root to login even when a session token exists', async () => {
+    const token = await createSessionToken({
+      userId: '11111111-2222-3333-4444-555555555555',
+      email: 'tester@example.com',
+      role: UserRole.admin,
+      sessionId: 'session-12345',
+    });
+    const request = new NextRequest('http://localhost:3000/', {
+      headers: { cookie: `session_token=${token}` },
+    });
+
+    const response = await middleware(request);
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe('http://localhost:3000/login');
+  });
+
+  it('should keep login visible instead of auto-forwarding a valid session to dashboard', async () => {
+    const token = await createSessionToken({
+      userId: '11111111-2222-3333-4444-555555555555',
+      email: 'tester@example.com',
+      role: UserRole.admin,
+      sessionId: 'session-12345',
+    });
+    const request = new NextRequest('http://localhost:3000/login', {
+      headers: { cookie: `session_token=${token}` },
+    });
+
+    const response = await middleware(request);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+  });
+
+  it('should enforce secure cookies in production and keep authenticated cookies browser-session scoped', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('COOKIE_SECURE', 'false');
+
+    try {
+      expect(isSecureContext()).toBe(true);
+      const options = getSessionCookieOptions();
+      expect(options.secure).toBe(true);
+      expect(options.httpOnly).toBe(true);
+      expect(options.expires).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -69,6 +69,11 @@ export default function SystemAdministrationPage() {
   const [restoreMfaCode, setRestoreMfaCode] = useState('');
   const [restoreResultReport, setRestoreResultReport] = useState<any | null>(null);
 
+  // Download TOTP State
+  const [downloadModalBackupId, setDownloadModalBackupId] = useState<string | null>(null);
+  const [downloadTotpCode, setDownloadTotpCode] = useState('');
+  const [downloading, setDownloading] = useState(false);
+
   // Reset State
   const [resetModalType, setResetModalType] = useState<'business_data' | 'fresh_install' | null>(null);
   const [resetConfirmInput, setResetConfirmInput] = useState('');
@@ -147,9 +152,49 @@ export default function SystemAdministrationPage() {
     }
   };
 
-  // 2. Download Archive
+  // 2. Download Archive (with fresh TOTP step-up verification)
   const handleDownload = (backupId: string) => {
-    window.location.href = `/api/v1/admin/system/export/${backupId}/download`;
+    setDownloadModalBackupId(backupId);
+    setDownloadTotpCode('');
+  };
+
+  const handleConfirmDownload = async () => {
+    if (!downloadModalBackupId) return;
+    try {
+      setDownloading(true);
+      setAlert(null);
+      const res = await fetch(
+        `/api/v1/admin/system/export/${encodeURIComponent(downloadModalBackupId)}/download`,
+        {
+          headers: downloadTotpCode.trim() ? { 'x-totp-code': downloadTotpCode.trim() } : {},
+        }
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || 'Failed to download backup ZIP archive.');
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition') || '';
+      const match = disposition.match(/filename="([^"]+)"/);
+      const fileName = match ? match[1] : `${downloadModalBackupId}.zip`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setDownloadModalBackupId(null);
+      setDownloadTotpCode('');
+    } catch (err: unknown) {
+      setAlert({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Download failed.',
+      });
+    } finally {
+      setDownloading(false);
+    }
   };
 
   // 3. Stage 1 & 2: Validate Archive
@@ -1152,6 +1197,44 @@ export default function SystemAdministrationPage() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Download Export ZIP TOTP Modal */}
+      {downloadModalBackupId && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Verify Identity to Download Export</h2>
+            <p className="text-xs text-slate-600">
+              Enter a fresh 6-digit authenticator code to download <code className="font-mono font-semibold">{downloadModalBackupId}</code>.
+            </p>
+            <input
+              type="text"
+              value={downloadTotpCode}
+              onChange={(e) => setDownloadTotpCode(e.target.value)}
+              placeholder="123456"
+              maxLength={6}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono tracking-widest text-center"
+            />
+            <div className="flex justify-end space-x-2">
+              <button
+                type="button"
+                onClick={() => setDownloadModalBackupId(null)}
+                disabled={downloading}
+                className="px-4 py-2 border border-slate-300 text-slate-700 text-xs rounded-lg hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDownload}
+                disabled={downloading}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white text-xs font-medium rounded-lg"
+              >
+                {downloading ? 'Downloading...' : 'Verify & Download'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

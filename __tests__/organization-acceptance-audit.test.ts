@@ -50,49 +50,73 @@ describe('Post-Implementation Acceptance Audit: Organization Management', () => 
     // 1. Create or retrieve users for all 4 roles
     superAdminUser = await prisma.user.upsert({
       where: { email: 'audit_super_admin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.super_admin,
+      },
       create: {
         email: 'audit_super_admin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Sam',
         lastName: 'SuperAdmin',
         role: UserRole.super_admin,
+        isActive: true,
       },
     });
 
     adminUser = await prisma.user.upsert({
       where: { email: 'audit_admin@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.admin,
+      },
       create: {
         email: 'audit_admin@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Amy',
         lastName: 'Admin',
         role: UserRole.admin,
+        isActive: true,
       },
     });
 
     credSpecialistUser = await prisma.user.upsert({
       where: { email: 'audit_specialist@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.credentialing_specialist,
+      },
       create: {
         email: 'audit_specialist@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Chris',
         lastName: 'Specialist',
         role: UserRole.credentialing_specialist,
+        isActive: true,
       },
     });
 
     viewerUser = await prisma.user.upsert({
       where: { email: 'audit_viewer@example.com' },
-      update: {},
+      update: {
+        isActive: true,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        role: UserRole.viewer,
+      },
       create: {
         email: 'audit_viewer@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Val',
         lastName: 'Viewer',
         role: UserRole.viewer,
+        isActive: true,
       },
     });
 
@@ -147,10 +171,10 @@ describe('Post-Implementation Acceptance Audit: Organization Management', () => 
 
     // 3. Ensure test payer exists
     testPayer = await prisma.payer.upsert({
-      where: { id: '44444444-4444-4444-4444-444444444444' },
+      where: { id: '44444444-4444-4444-8444-444444444444' },
       update: { isActive: true },
       create: {
-        id: '44444444-4444-4444-4444-444444444444',
+        id: '44444444-4444-4444-8444-444444444444',
         name: 'UnitedHealthcare Audit Fictional',
         shortName: 'UHC',
         payerType: 'commercial',
@@ -885,14 +909,16 @@ describe('Post-Implementation Acceptance Audit: Organization Management', () => 
     });
 
     it('5.2 PostgreSQL unique constraints, foreign keys, and indexes are active in the catalog', async () => {
-      // Check partial unique index on organizations.npi_number
+      // Check unique index on organizations.npi_number to match the Prisma model
       const npiIndex: any[] = await prisma.$queryRaw`
         SELECT indexname, indexdef
         FROM pg_indexes
         WHERE tablename = 'organizations' AND indexname = 'organizations_npi_number_key';
       `;
       expect(npiIndex.length).toBe(1);
-      expect(npiIndex[0].indexdef).toContain('WHERE (npi_number IS NOT NULL)');
+      expect(npiIndex[0].indexdef).toContain('UNIQUE INDEX');
+      expect(npiIndex[0].indexdef).toContain('(npi_number)');
+      expect(npiIndex[0].indexdef).not.toContain('WHERE');
 
       // Check unique index on provider_organizations (provider_id, organization_id)
       const joinIndex: any[] = await prisma.$queryRaw`

@@ -15,7 +15,22 @@ interface CachedSessionValidation {
 
 const sessionCache = new Map<string, CachedSessionValidation>();
 const CACHE_TTL_MS = 30 * 1000; // 30-second in-memory cache
+const MAX_SESSION_CACHE_ENTRIES = 5000;
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+function pruneSessionCache(now: number): void {
+  if (sessionCache.size < MAX_SESSION_CACHE_ENTRIES) return;
+  sessionCache.forEach((entry, key) => {
+    if ((now - entry.cachedAt) >= CACHE_TTL_MS || entry.expiresAt.getTime() <= now) {
+      sessionCache.delete(key);
+    }
+  });
+  while (sessionCache.size >= MAX_SESSION_CACHE_ENTRIES) {
+    const oldestKey = sessionCache.keys().next().value;
+    if (!oldestKey) break;
+    sessionCache.delete(oldestKey);
+  }
+}
 
 /**
  * Invalidates all active sessions for a given user from both the memory cache and the database.
@@ -206,6 +221,7 @@ export async function requireAuth(
       isUserActive = userSession.user.isActive;
       lockedUntil = userSession.user.lockedUntil;
 
+      pruneSessionCache(now);
       sessionCache.set(session.sessionId, {
         userId: userSession.user.id,
         role: userRole,
@@ -251,7 +267,8 @@ export async function requirePreAuthSession(
   req: Request,
   allowedStages: Array<
     'mfa_pending' | 'mfa_enrollment_required' | 'mfa_enrollment_optional' | 'password_change_required'
-  > = ['mfa_pending', 'mfa_enrollment_required', 'mfa_enrollment_optional']
+  > = ['mfa_pending', 'mfa_enrollment_required', 'mfa_enrollment_optional'],
+  options?: { allowAuthenticated?: boolean }
 ): Promise<UserSessionPayload> {
   const session = await getPreAuthSession(req);
   if (!session) {
@@ -259,7 +276,10 @@ export async function requirePreAuthSession(
   }
 
   if (session.authStage === 'authenticated') {
-    return session; // Already fully authenticated
+    if (options?.allowAuthenticated) {
+      return session;
+    }
+    throw ApiError.forbidden('This pre-authentication endpoint is not accessible for already-authenticated sessions.');
   }
 
   if (!allowedStages.includes(session.authStage as any)) {

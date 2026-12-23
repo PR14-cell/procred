@@ -26,7 +26,14 @@ export const POST = withErrorHandler(async (req: Request) => {
   const ipAddress = getClientIp(req);
   const userAgent = req.headers.get('user-agent') || 'unknown';
 
-  // 1. Rate limit by IP and identifier (5 attempts per 15 minutes)
+  // 1. Rate limit by IP globally (prevent password spraying) and per IP+identifier
+  await assertRateLimit({
+    keyPrefix: 'login_ip',
+    identifier: ipAddress,
+    maxAttempts: 30,
+    windowSeconds: 15 * 60,
+    errorMessage: 'Too many failed login attempts from this network. Please wait before trying again.',
+  });
   await assertRateLimit({
     keyPrefix: 'login',
     identifier: `${ipAddress}:${normalizedEmail}`,
@@ -92,17 +99,22 @@ export const POST = withErrorHandler(async (req: Request) => {
   const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
 
   if (!isPasswordValid) {
-    const nextFailedCount = user.failedLoginAttempts + 1;
-    const isNowLocked = nextFailedCount >= MAX_FAILED_ATTEMPTS;
-    const lockedUntil = isNowLocked ? new Date(Date.now() + LOCKOUT_DURATION_MS) : null;
-
-    await prisma.user.update({
+    const updatedUser = await prisma.user.update({
       where: { id: user.id },
       data: {
-        failedLoginAttempts: nextFailedCount,
-        lockedUntil,
+        failedLoginAttempts: { increment: 1 },
       },
+      select: { failedLoginAttempts: true },
     });
+    const nextFailedCount = updatedUser.failedLoginAttempts;
+    const isNowLocked = nextFailedCount >= MAX_FAILED_ATTEMPTS;
+
+    if (isNowLocked) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { lockedUntil: new Date(Date.now() + LOCKOUT_DURATION_MS) },
+      });
+    }
 
     await logAuditEvent({
       userId: user.id,
@@ -202,12 +214,12 @@ export const POST = withErrorHandler(async (req: Request) => {
     return response;
   }
 
-  // User has not enrolled MFA yet: Check system policy
+  // User has not enrolled MFA yet: Default strictly to mandatory when unset
   const mfaSetting = await prisma.systemSetting.findUnique({ where: { key: 'mfa_policy' } });
   const isMfaMandatory =
     mfaSetting?.value === 'mandatory' ||
     process.env.MFA_MANDATORY === 'true' ||
-    (process.env.NODE_ENV === 'test' && !mfaSetting);
+    !mfaSetting;
 
   if (isMfaMandatory) {
     const authStage = 'mfa_enrollment_required';

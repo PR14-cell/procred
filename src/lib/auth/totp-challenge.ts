@@ -1,30 +1,30 @@
 import { prisma } from '@/lib/db/prisma';
 import { ApiError } from '@/lib/errors/api-error';
 import { decrypt } from '@/lib/encryption/aes';
-import { verifyTotpToken } from '@/lib/auth/totp';
+import { verifyTotpWithReplayCheck } from '@/lib/auth/totp';
+import { assertRateLimit, resetRateLimit } from '@/lib/auth/rate-limiter';
 
 /**
- * Enforces that a privileged action includes a fresh, valid TOTP code
+ * Enforces that a privileged action includes a fresh, valid, non-replayed TOTP code
  * from the acting user.
  *
  * Supported mechanisms for supplying the TOTP code:
  * - Header: 'x-totp-code'
- * - Body: 'totpCode'
- * - URL query parameter: 'totpCode'
+ * - Request body field: 'totpCode'
  */
 export async function assertFreshTotp(req: Request, actingUserId: string, body?: any): Promise<void> {
   const headerCode = req.headers.get('x-totp-code');
-  let queryCode: string | null = null;
-  try {
-    const url = new URL(req.url);
-    queryCode = url.searchParams.get('totpCode');
-  } catch {}
-
-  const code = headerCode || (body && typeof body === 'object' && body.totpCode) || queryCode;
+  const code = headerCode || (body && typeof body === 'object' && body.totpCode);
 
   const actingUser = await prisma.user.findUnique({
     where: { id: actingUserId },
-    select: { id: true, email: true, mfaEnabled: true, totpSecretEncrypted: true },
+    select: {
+      id: true,
+      email: true,
+      mfaEnabled: true,
+      totpSecretEncrypted: true,
+      lastTotpTimestamp: true,
+    },
   });
 
   if (!actingUser) {
@@ -37,11 +37,32 @@ export async function assertFreshTotp(req: Request, actingUserId: string, body?:
       throw ApiError.badRequest('A fresh TOTP verification code is required for this privileged action (header: x-totp-code or parameter: totpCode).');
     }
 
+    await assertRateLimit({
+      keyPrefix: 'totp_challenge',
+      identifier: actingUserId,
+      maxAttempts: 5,
+      windowSeconds: 15 * 60,
+      errorMessage: 'Too many failed TOTP verification attempts. Please wait 15 minutes before trying again.',
+    });
+
     const secret = decrypt(Buffer.from(actingUser.totpSecretEncrypted), 'user.totp_secret');
-    const isValid = verifyTotpToken(code.trim(), secret);
-    if (!isValid) {
+    const { isValid, step } = verifyTotpWithReplayCheck(code.trim(), secret, actingUser.lastTotpTimestamp);
+    if (!isValid || step === null) {
       throw ApiError.unauthorized('Invalid or expired TOTP verification code.');
     }
+
+    const updated = await prisma.user.updateMany({
+      where: {
+        id: actingUserId,
+        OR: [{ lastTotpTimestamp: null }, { lastTotpTimestamp: { lt: step } }],
+      },
+      data: { lastTotpTimestamp: step },
+    });
+    if (updated.count !== 1) {
+      throw ApiError.unauthorized('This TOTP code has already been used. Please wait for a new code.');
+    }
+
+    await resetRateLimit('totp_challenge', actingUserId);
     return;
   }
 
@@ -56,7 +77,7 @@ export async function assertFreshTotp(req: Request, actingUserId: string, body?:
       throw ApiError.forbidden('MFA is not configured for this user.');
     }
     const secret = decrypt(Buffer.from(actingUser.totpSecretEncrypted), 'user.totp_secret');
-    const isValid = verifyTotpToken(code.trim(), secret);
+    const { isValid } = verifyTotpWithReplayCheck(code.trim(), secret, actingUser.lastTotpTimestamp);
     if (!isValid) {
       throw ApiError.unauthorized('Invalid or expired TOTP verification code.');
     }

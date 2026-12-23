@@ -78,10 +78,8 @@ export class ReportService {
   static async getExecutiveDashboard(filter: DateRangeFilter = {}) {
     const { fromDate, toDate } = this.parseDateRange(filter);
     const now = new Date();
-    const todayStart = new Date(now);
-    todayStart.setHours(0, 0, 0, 0);
-    const tomorrowStart = new Date(todayStart);
-    tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+    const todayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const tomorrowStart = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
 
     const in30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
     const in90Days = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
@@ -224,7 +222,7 @@ export class ReportService {
       else if (enr.status === 'terminated') enrTerminated++;
       else if (enr.status === 'revalidation_required') enrRevalRequired++;
 
-      if (enr.revalidationDate) {
+      if (enr.status !== 'revalidation_required' && enr.revalidationDate) {
         const rev = new Date(enr.revalidationDate);
         if (rev <= in90Days && rev >= todayStart) enrRevalRequired++;
       }
@@ -365,16 +363,20 @@ export class ReportService {
 
     const items: ActionRequiredItem[] = [];
 
-    // A. Overdue Tasks
-    const overdueTasks = await prisma.task.findMany({
+    // A. Overdue Tasks (sort in JS by true priority weight rather than alphabetically)
+    const priorityRank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
+    const overdueTasksRaw = await prisma.task.findMany({
       where: {
         dueDate: { lt: todayStart },
         status: { notIn: ['completed', 'cancelled'] },
       },
-      take: 5,
-      orderBy: [{ priority: 'asc' }, { dueDate: 'asc' }],
+      take: 20,
+      orderBy: { dueDate: 'asc' },
       include: { provider: { select: { firstName: true, lastName: true } } },
     });
+    const overdueTasks = overdueTasksRaw
+      .sort((a, b) => (priorityRank[a.priority] ?? 9) - (priorityRank[b.priority] ?? 9))
+      .slice(0, 5);
 
     for (const t of overdueTasks) {
       items.push({

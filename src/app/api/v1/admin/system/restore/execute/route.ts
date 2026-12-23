@@ -51,8 +51,8 @@ export const POST = withErrorHandler(async (req: Request) => {
       zipBuffer = Buffer.from(arrayBuffer);
     } else {
       backupId = (formData.get('backupId') as string) || '';
-      if (!backupId) {
-        throw ApiError.badRequest('Either file or backupId is required.');
+      if (!backupId || !/^[a-zA-Z0-9._-]+$/.test(backupId) || backupId.includes('..')) {
+        throw ApiError.badRequest('A valid backupId or file is required.');
       }
       const { buffer } = await SystemAdminService.getBackupZipBuffer(backupId);
       zipBuffer = buffer;
@@ -74,6 +74,9 @@ export const POST = withErrorHandler(async (req: Request) => {
     if (body.zipBase64) {
       zipBuffer = Buffer.from(body.zipBase64, 'base64');
     } else if (backupId) {
+      if (typeof backupId !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(backupId) || backupId.includes('..')) {
+        throw ApiError.badRequest('Invalid backup identifier.');
+      }
       const { buffer } = await SystemAdminService.getBackupZipBuffer(backupId);
       zipBuffer = buffer;
     } else {

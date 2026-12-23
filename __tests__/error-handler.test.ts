@@ -25,6 +25,20 @@ describe('Global API Error Handling Foundation (C5)', () => {
     expect(body.message).toBe('Access denied for this role');
   });
 
+  it('should resolve promise-based Next route params before calling handlers', async () => {
+    type SyncRouteContext = { params: { id: string } };
+    const handler = withErrorHandler<SyncRouteContext>(async (_req, context) => {
+      return Response.json({ id: context?.params.id });
+    });
+
+    const req = new Request('http://localhost:3000/api/test/route-id');
+    const context = { params: Promise.resolve({ id: 'route-id' }) } as unknown as SyncRouteContext;
+    const res = await handler(req, context);
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ id: 'route-id' });
+  });
+
   it('should catch ZodError and return 400 with VALIDATION_ERROR', async () => {
     const schema = z.object({
       email: z.string().email(),

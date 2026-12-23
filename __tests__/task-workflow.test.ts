@@ -19,39 +19,42 @@ describe('Phase 6: Tasks, Notes, Verification & Operational Workflow', () => {
     // 1. Create specialist user
     specialistUser = await prisma.user.upsert({
       where: { email: 'phase6_specialist@example.com' },
-      update: {},
+      update: { isActive: true, role: 'credentialing_specialist' },
       create: {
         email: 'phase6_specialist@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Sarah',
         lastName: 'TaskCoordinator',
         role: 'credentialing_specialist',
+        isActive: true,
       },
     });
 
     // 2. Create colleague user for assignment tests
     colleagueUser = await prisma.user.upsert({
       where: { email: 'phase6_colleague@example.com' },
-      update: {},
+      update: { isActive: true, role: 'enrollment_specialist' },
       create: {
         email: 'phase6_colleague@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Alex',
         lastName: 'EnrollmentAgent',
         role: 'enrollment_specialist',
+        isActive: true,
       },
     });
 
     // 3. Create viewer user
     viewerUser = await prisma.user.upsert({
       where: { email: 'phase6_viewer@example.com' },
-      update: {},
+      update: { isActive: true, role: 'viewer' },
       create: {
         email: 'phase6_viewer@example.com',
         passwordHash: '$2a$10$abcdefghijklmnopqrstuv',
         firstName: 'Victor',
         lastName: 'Viewer',
         role: 'viewer',
+        isActive: true,
       },
     });
 

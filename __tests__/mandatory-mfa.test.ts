@@ -25,6 +25,12 @@ describe('Mandatory MFA & Foundational Access Control Security Tests', () => {
   let testBackupCodes: string[];
 
   beforeEach(async () => {
+    await prisma.systemSetting.upsert({
+      where: { key: 'mfa_policy' },
+      update: { value: 'mandatory' },
+      create: { key: 'mfa_policy', value: 'mandatory' },
+    });
+
     testEmail = `mfa.test.${Date.now()}.${Math.random().toString(36).slice(2)}@example.com`;
     testSecret = generateTotpSecret();
     testBackupCodes = generateBackupCodes(5);

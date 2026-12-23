@@ -564,7 +564,9 @@ export async function runMissingDocumentScanner() {
   for (const prov of activeProviders) {
     providersChecked++;
     const hasLicense = prov.stateLicenses.length > 0;
-    const hasLicenseDoc = prov.documents.some((d) => d.documentType === 'medical_license');
+    const hasLicenseDoc = prov.documents.some(
+      (d) => d.documentType === 'medical_license' && d.status === 'verified'
+    );
 
     if (hasLicense && !hasLicenseDoc && defaultRecipient) {
       // Check if already notified recently
@@ -667,6 +669,10 @@ export async function runDailyDigestGenerator() {
         detail: n.message,
         urgency: n.type.includes('expired') || n.type.includes('overdue') ? 'critical' : 'high',
       });
+    }
+
+    if (items.length === 0) {
+      continue;
     }
 
     // Send digest email

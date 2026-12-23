@@ -220,44 +220,54 @@ export async function getEnrollments(options: EnrollmentFilterOptions = {}) {
     });
   }
 
-  // Real database summary counts across all enrollments
-  const allEnrollments = await prisma.payerEnrollment.findMany({
-    select: {
-      status: true,
-      followUpDate: true,
-      revalidationDate: true,
-      submittedDate: true,
-    },
-  });
+  // Real database summary counts across all enrollments via DB aggregates
+  const ninetyDaysOut = new Date(todayDateOnly.getTime() + 90 * 24 * 60 * 60 * 1000);
+  const sevenDaysOut = new Date(todayDateOnly.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const [
+    totalCount,
+    statusGroups,
+    revalidationRequiredCount,
+    overdueFollowUpsCount,
+    upcomingFollowUpsCount,
+  ] = await Promise.all([
+    prisma.payerEnrollment.count(),
+    prisma.payerEnrollment.groupBy({ by: ['status'], _count: { _all: true } }),
+    prisma.payerEnrollment.count({
+      where: {
+        OR: [
+          { status: 'revalidation_required' },
+          { revalidationDate: { gte: todayDateOnly, lte: ninetyDaysOut } },
+        ],
+      },
+    }),
+    prisma.payerEnrollment.count({
+      where: {
+        followUpDate: { lt: todayDateOnly },
+        status: { notIn: ['approved', 'active', 'terminated'] },
+      },
+    }),
+    prisma.payerEnrollment.count({
+      where: {
+        followUpDate: { gte: todayDateOnly, lte: sevenDaysOut },
+      },
+    }),
+  ]);
 
+  const statusCountMap = new Map(statusGroups.map((g) => [g.status, g._count._all]));
   const summaryCounts = {
-    totalCount: allEnrollments.length,
-    pendingCount: allEnrollments.filter((e) =>
-      ['submitted', 'pending', 'preparing'].includes(e.status)
-    ).length,
-    needsInfoCount: allEnrollments.filter((e) => e.status === 'needs_info').length,
-    approvedCount: allEnrollments.filter((e) => e.status === 'approved').length,
-    activeCount: allEnrollments.filter((e) => e.status === 'active').length,
-    deniedCount: allEnrollments.filter((e) => e.status === 'denied').length,
-    terminatedCount: allEnrollments.filter((e) => e.status === 'terminated').length,
-    revalidationRequiredCount: allEnrollments.filter(
-      (e) =>
-        e.status === 'revalidation_required' ||
-        (e.revalidationDate &&
-          new Date(e.revalidationDate) <= new Date(Date.now() + 90 * 24 * 60 * 60 * 1000) &&
-          new Date(e.revalidationDate) >= new Date())
-    ).length,
-    overdueFollowUpsCount: allEnrollments.filter(
-      (e) =>
-        e.followUpDate &&
-        new Date(e.followUpDate) < todayDateOnly &&
-        !['approved', 'active', 'terminated'].includes(e.status)
-    ).length,
-    upcomingFollowUpsCount: allEnrollments.filter((e) => {
-      if (!e.followUpDate) return false;
-      const fDate = new Date(e.followUpDate);
-      return fDate >= todayDateOnly && fDate <= new Date(todayDateOnly.getTime() + 7 * 24 * 60 * 60 * 1000);
-    }).length,
+    totalCount,
+    pendingCount:
+      (statusCountMap.get('submitted') || 0) +
+      (statusCountMap.get('pending') || 0) +
+      (statusCountMap.get('preparing') || 0),
+    needsInfoCount: statusCountMap.get('needs_info') || 0,
+    approvedCount: statusCountMap.get('approved') || 0,
+    activeCount: statusCountMap.get('active') || 0,
+    deniedCount: statusCountMap.get('denied') || 0,
+    terminatedCount: statusCountMap.get('terminated') || 0,
+    revalidationRequiredCount,
+    overdueFollowUpsCount,
+    upcomingFollowUpsCount,
   };
 
   // Pagination

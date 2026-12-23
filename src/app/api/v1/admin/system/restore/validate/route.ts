@@ -27,6 +27,9 @@ export const POST = withErrorHandler(async (req: Request) => {
     // JSON body with backupId or zipBase64
     const body = await req.json().catch(() => ({}));
     if (body.backupId) {
+      if (typeof body.backupId !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(body.backupId) || body.backupId.includes('..')) {
+        throw ApiError.badRequest('Invalid backup identifier.');
+      }
       const { buffer } = await SystemAdminService.getBackupZipBuffer(body.backupId);
       zipBuffer = buffer;
     } else if (body.zipBase64) {

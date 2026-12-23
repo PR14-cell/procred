@@ -414,7 +414,7 @@ export class BulkService {
     // Process valid rows
     for (const row of validRows) {
       try {
-        const encryptedSsn = row.ssn ? encrypt(row.ssn.replace(/\D/g, '')) : null;
+        const encryptedSsn = row.ssn ? encrypt(row.ssn.replace(/\D/g, ''), 'provider.ssn') : null;
         const dob = row.dateOfBirth ? new Date(row.dateOfBirth) : null;
         const npiType = row.npiType ? parseInt(String(row.npiType), 10) || 1 : 1;
 
@@ -475,7 +475,7 @@ export class BulkService {
               if (groupTaxId) {
                 const digitsOnly = groupTaxId.replace(/\D/g, '');
                 taxIdLastFour = digitsOnly.slice(-4);
-                taxIdEncrypted = encrypt(groupTaxId);
+                taxIdEncrypted = encrypt(groupTaxId, 'organization.taxId');
               }
 
               const newOrg = await prisma.organization.create({
@@ -562,25 +562,28 @@ export class BulkService {
       throw new Error('At least one payer must be specified');
     }
 
+    const uniqueProviderIds = Array.from(new Set(providerIds));
+    const uniquePayerIds = Array.from(new Set(payerIds));
+
     // Verify providers exist
     const providers = await prisma.provider.findMany({
-      where: { id: { in: providerIds } },
+      where: { id: { in: uniqueProviderIds } },
       select: { id: true, firstName: true, lastName: true },
     });
-    if (providers.length !== providerIds.length) {
+    if (providers.length !== uniqueProviderIds.length) {
       throw new Error('One or more specified provider IDs do not exist');
     }
 
     // Verify payers exist
     const payers = await prisma.payer.findMany({
-      where: { id: { in: payerIds } },
+      where: { id: { in: uniquePayerIds } },
       select: { id: true, name: true },
     });
-    if (payers.length !== payerIds.length) {
+    if (payers.length !== uniquePayerIds.length) {
       throw new Error('One or more specified payer IDs do not exist');
     }
 
-    const totalCombinations = providerIds.length * payerIds.length;
+    const totalCombinations = uniqueProviderIds.length * uniquePayerIds.length;
     const createdEnrollmentIds: string[] = [];
     const skippedDetails: Array<{ providerId: string; payerId: string; reason: string }> = [];
 
@@ -589,8 +592,8 @@ export class BulkService {
     const status = params.input.status || 'initial_application';
     const enrollmentType = params.input.enrollmentType || 'individual';
 
-    for (const provId of providerIds) {
-      for (const payId of payerIds) {
+    for (const provId of uniqueProviderIds) {
+      for (const payId of uniquePayerIds) {
         // Check duplicate active enrollment
         const existing = await prisma.payerEnrollment.findFirst({
           where: {
@@ -654,7 +657,7 @@ export class BulkService {
     });
 
     return {
-      success: createdEnrollmentIds.length > 0 || skippedDetails.length === totalCombinations,
+      success: createdEnrollmentIds.length > 0,
       totalCombinations,
       createdCount: createdEnrollmentIds.length,
       skippedCount: skippedDetails.length,

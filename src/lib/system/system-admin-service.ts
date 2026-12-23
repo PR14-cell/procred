@@ -13,9 +13,109 @@ import {
 } from '@aws-sdk/client-s3';
 import { Readable } from 'stream';
 import { decrypt, encrypt } from '@/lib/encryption/aes';
-import { verifyTotpToken } from '@/lib/auth/totp';
+import { verifyTotpWithReplayCheck } from '@/lib/auth/totp';
+import { assertRateLimit, resetRateLimit } from '@/lib/auth/rate-limiter';
 import { UserRole } from '@prisma/client';
 import { decodeDatabaseJsonValue, encodeDatabaseJsonValue } from './database-serialization';
+
+const SAFE_BACKUP_ID_REGEX = /^[a-zA-Z0-9._-]+$/;
+const TABLE_PRIMARY_KEYS: Record<string, string> = {
+  system_settings: 'key',
+  taxonomy_codes: 'code',
+};
+
+interface TableColumnMeta {
+  column_name: string;
+  data_type: string;
+  udt_name: string;
+}
+
+function resolveSafeBackupPath(backupId: string, suffix = ''): string {
+  if (!backupId || !SAFE_BACKUP_ID_REGEX.test(backupId) || backupId.includes('..')) {
+    throw new Error('Invalid backup identifier.');
+  }
+  const root = path.resolve(getBackupsRoot());
+  const target = path.resolve(root, `${backupId}${suffix}`);
+  if (!target.startsWith(root + path.sep)) {
+    throw new Error('Invalid backup path.');
+  }
+  return target;
+}
+
+function buildSqlLiteral(v: unknown): string {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'bigint') return v.toString();
+  if (v instanceof Date) return `'${v.toISOString()}'`;
+  if (Buffer.isBuffer(v)) return `'\\x${v.toString('hex')}'`;
+  if (v instanceof Uint8Array) return `'\\x${Buffer.from(v).toString('hex')}'`;
+  if (Array.isArray(v)) {
+    const inner = v
+      .map((item) =>
+        typeof item === 'string'
+          ? `"${item.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+          : item
+      )
+      .join(',');
+    return `'{${inner.replace(/'/g, "''")}}'`;
+  }
+  if (typeof v === 'object' && typeof (v as { toFixed?: unknown }).toFixed === 'function') {
+    return String(v);
+  }
+  if (typeof v === 'object') return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
+  if (typeof v === 'boolean' || typeof v === 'number') return String(v);
+  return `'${String(v).replace(/'/g, "''")}'`;
+}
+
+function formatSqlCast(col: TableColumnMeta): string {
+  const dt = col.data_type.toLowerCase();
+  const udt = col.udt_name;
+  if (dt === 'uuid') return '::uuid';
+  if (dt === 'jsonb') return '::jsonb';
+  if (dt === 'json') return '::json';
+  if (dt === 'bytea') return '::bytea';
+  if (dt === 'array') return `::"${udt.replace(/[^a-zA-Z0-9_]/g, '')}"`;
+  if (dt === 'user-defined') return `::"${udt.replace(/[^a-zA-Z0-9_]/g, '')}"`;
+  if (dt === 'timestamp with time zone') return '::timestamptz';
+  if (dt === 'timestamp without time zone') return '::timestamp';
+  if (dt === 'date') return '::date';
+  if (dt === 'numeric') return '::numeric';
+  if (dt === 'bigint') return '::bigint';
+  if (dt === 'integer') return '::integer';
+  if (dt === 'smallint') return '::smallint';
+  if (dt === 'boolean') return '::boolean';
+  return '';
+}
+
+function normalizeParamValue(col: TableColumnMeta, v: unknown): unknown {
+  if (v === null || v === undefined) return null;
+  const dt = col.data_type.toLowerCase();
+  if (dt === 'jsonb' || dt === 'json') {
+    return typeof v === 'string' ? v : JSON.stringify(v);
+  }
+  if (dt === 'bytea') {
+    if (Buffer.isBuffer(v)) return v;
+    if (v instanceof Uint8Array) return Buffer.from(v);
+    if (typeof v === 'string') return Buffer.from(v, 'base64');
+  }
+  if (dt === 'bigint' && typeof v === 'string') {
+    return BigInt(v);
+  }
+  if ((dt === 'timestamp with time zone' || dt === 'timestamp without time zone' || dt === 'date') && v instanceof Date) {
+    return v.toISOString();
+  }
+  return v;
+}
+
+async function getTableColumns(
+  executor: Pick<typeof prisma, '$queryRawUnsafe'>,
+  table: string
+): Promise<Map<string, TableColumnMeta>> {
+  const rows = (await executor.$queryRawUnsafe(
+    `SELECT column_name, data_type, udt_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+    table
+  )) as TableColumnMeta[];
+  return new Map(rows.map((r) => [r.column_name, r]));
+}
 
 export interface SystemBackupManifest {
   formatVersion: '2.0';
@@ -29,6 +129,7 @@ export interface SystemBackupManifest {
     jsonFileName: string;
     sizeBytes: number;
     sha256: string;
+    jsonSha256?: string;
     tableCount: number;
     tables: Record<string, { rowCount: number; sha256: string }>;
   };
@@ -322,6 +423,14 @@ export class SystemAdminService {
     sudoPassword?: string;
     mfaCode?: string;
   }): Promise<{ verified: boolean; method: string }> {
+    await assertRateLimit({
+      keyPrefix: 'admin_sensitive_auth',
+      identifier: params.userId,
+      maxAttempts: 5,
+      windowSeconds: 15 * 60,
+      errorMessage: 'Too many failed re-authentication attempts. Please wait 15 minutes before trying again.',
+    });
+
     const user = await prisma.user.findUnique({
       where: { id: params.userId },
       select: {
@@ -329,7 +438,7 @@ export class SystemAdminService {
         passwordHash: true,
         mfaEnabled: true,
         totpSecretEncrypted: true,
-        lastLoginAt: true,
+        lastTotpTimestamp: true,
       },
     });
 
@@ -341,31 +450,36 @@ export class SystemAdminService {
     if (params.sudoPassword) {
       const match = await bcrypt.compare(params.sudoPassword, user.passwordHash);
       if (match) {
+        await resetRateLimit('admin_sensitive_auth', params.userId);
         return { verified: true, method: 'password' };
       }
     }
 
-    // 2. MFA TOTP token verification
+    // 2. MFA TOTP token verification (token, secret) with atomic replay check
     if (params.mfaCode && user.mfaEnabled && user.totpSecretEncrypted) {
       try {
-        const decryptedSecret = decrypt(user.totpSecretEncrypted, 'user.totp_secret');
-        const isValidTotp = verifyTotpToken(decryptedSecret, params.mfaCode);
-        if (isValidTotp) {
-          return { verified: true, method: 'totp' };
+        const decryptedSecret = decrypt(Buffer.from(user.totpSecretEncrypted), 'user.totp_secret');
+        const { isValid, step } = verifyTotpWithReplayCheck(
+          params.mfaCode,
+          decryptedSecret,
+          user.lastTotpTimestamp
+        );
+        if (isValid && step !== null) {
+          const updated = await prisma.user.updateMany({
+            where: {
+              id: user.id,
+              OR: [{ lastTotpTimestamp: null }, { lastTotpTimestamp: { lt: step } }],
+            },
+            data: { lastTotpTimestamp: step },
+          });
+          if (updated.count === 1) {
+            await resetRateLimit('admin_sensitive_auth', params.userId);
+            return { verified: true, method: 'totp' };
+          }
         }
-      } catch (err) {
-        // TOTP verification error
+      } catch {
+        // TOTP verification error falls through to rejection
       }
-    }
-
-    // 3. Fallback: Recent login grace period (last 5 minutes)
-    if (
-      user.lastLoginAt &&
-      Date.now() - new Date(user.lastLoginAt).getTime() < 5 * 60 * 1000 &&
-      !params.sudoPassword &&
-      !params.mfaCode
-    ) {
-      return { verified: true, method: 'recent_session' };
     }
 
     throw new Error(
@@ -384,10 +498,11 @@ export class SystemAdminService {
     backupId: string;
   }> {
     ensureBackupsDir();
-    const timestamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const backupId = `backup_${timestamp}`;
+    const timestamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17);
+    const uniqueSuffix = crypto.randomBytes(3).toString('hex');
+    const backupId = `backup_${timestamp}_${uniqueSuffix}`;
     const zipFileName = `${backupId}.zip`;
-    const zipPath = path.join(getBackupsRoot(), zipFileName);
+    const zipPath = resolveSafeBackupPath(backupId, '.zip');
 
     const zip = new AdmZip();
 
@@ -395,14 +510,15 @@ export class SystemAdminService {
       formatVersion: '2.0',
       backupId,
       createdAt: new Date().toISOString(),
-      appVersion: '1.0.0',
-      schemaVersion: '20261023073000',
+      appVersion: '1.0.2',
+      schemaVersion: '20261029100000',
       scope: 'Complete PostgreSQL Database & MinIO Document Storage',
       database: {
         fileName: 'database.sql',
         jsonFileName: 'database.json',
         sizeBytes: 0,
         sha256: '',
+        jsonSha256: '',
         tableCount: ALL_DATABASE_TABLES.length,
         tables: {},
       },
@@ -420,16 +536,18 @@ export class SystemAdminService {
           '.env',
           'master encryption keys (ENCRYPTION_KEY)',
           'session signing secrets (NEXTAUTH_SECRET)',
+          'active user session tokens (user_sessions)',
           'database root credentials',
           'redis cache and ephemeral sockets',
         ],
         warnings: [
-          'Encrypted columns (TIN, SSN, CAQH password) can only be decrypted if the original ENCRYPTION_KEY is preserved separately.',
+          'Encrypted columns (TIN, SSN, CAQH password, TOTP secret) can only be decrypted if the original ENCRYPTION_KEY is preserved separately.',
+          'Backup archives contain sensitive records and password hashes; store encrypted at rest and restrict access.',
         ],
       },
     };
 
-    // 1. Export all 29 database tables to structured JSON & SQL
+    // 1. Export database tables to structured JSON & SQL (excluding active session tokens)
     const databaseExport: Record<string, any[]> = {};
     let sqlDump = `-- Provider Credentialing & Payer Enrollment Management System\n`;
     sqlDump += `-- Complete Database Export: ${backupId}\n`;
@@ -437,104 +555,98 @@ export class SystemAdminService {
     sqlDump += `BEGIN;\n\n`;
 
     for (const table of ALL_DATABASE_TABLES) {
-      try {
-        const rows: any[] = await prisma.$queryRawUnsafe(`SELECT * FROM "${table}"`);
-        databaseExport[table] = rows;
-
-        const tableJson = JSON.stringify(rows);
-        const tableSha256 = computeBufferSha256(Buffer.from(tableJson, 'utf8'));
-        manifest.database.tables[table] = {
-          rowCount: rows.length,
-          sha256: tableSha256,
-        };
-
-        sqlDump += `-- Table: ${table} (${rows.length} rows)\n`;
-        if (rows.length > 0) {
-          for (const row of rows) {
-            const keys = Object.keys(row);
-            const cols = keys.map((k) => `"${k}"`).join(', ');
-            const vals = keys
-              .map((k) => {
-                const v = row[k];
-                if (v === null || v === undefined) return 'NULL';
-                if (v instanceof Date) return `'${v.toISOString()}'`;
-                if (Buffer.isBuffer(v)) return `'\\x${v.toString('hex')}'`;
-                if (Array.isArray(v)) {
-                  const inner = v
-                    .map((item) =>
-                      typeof item === 'string'
-                        ? `"${item.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-                        : item
-                    )
-                    .join(',');
-                  return `'{${inner}}'`;
-                }
-                if (typeof v === 'object') return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
-                if (typeof v === 'boolean' || typeof v === 'number') return v;
-                return `'${String(v).replace(/'/g, "''")}'`;
-              })
-              .join(', ');
-            sqlDump += `INSERT INTO "${table}" (${cols}) VALUES (${vals}) ON CONFLICT DO NOTHING;\n`;
-          }
-        }
-        sqlDump += '\n';
-      } catch (tableErr) {
+      if (table === 'user_sessions') {
         databaseExport[table] = [];
-        manifest.database.tables[table] = { rowCount: 0, sha256: '' };
+        manifest.database.tables[table] = { rowCount: 0, sha256: computeBufferSha256(Buffer.from('[]', 'utf8')) };
+        sqlDump += `-- Table: ${table} (intentionally excluded active session tokens)\n\n`;
+        continue;
       }
+
+      const rows: any[] = await prisma.$queryRawUnsafe(`SELECT * FROM "${table}"`);
+      const encodedRows = encodeDatabaseJsonValue(rows) as any[];
+      databaseExport[table] = encodedRows;
+
+      const tableJson = JSON.stringify(encodedRows);
+      const tableSha256 = computeBufferSha256(Buffer.from(tableJson, 'utf8'));
+      manifest.database.tables[table] = {
+        rowCount: rows.length,
+        sha256: tableSha256,
+      };
+
+      sqlDump += `-- Table: ${table} (${rows.length} rows)\n`;
+      if (rows.length > 0) {
+        for (const row of rows) {
+          const keys = Object.keys(row);
+          const cols = keys.map((k) => `"${k}"`).join(', ');
+          const vals = keys.map((k) => buildSqlLiteral(row[k])).join(', ');
+          sqlDump += `INSERT INTO "${table}" (${cols}) VALUES (${vals}) ON CONFLICT DO NOTHING;\n`;
+        }
+      }
+      sqlDump += '\n';
     }
     sqlDump += `COMMIT;\n`;
 
     const sqlBuffer = Buffer.from(sqlDump, 'utf8');
-    const jsonBuffer = Buffer.from(JSON.stringify(encodeDatabaseJsonValue(databaseExport), null, 2), 'utf8');
+    const jsonBuffer = Buffer.from(JSON.stringify(databaseExport, null, 2), 'utf8');
 
     manifest.database.sizeBytes = sqlBuffer.length + jsonBuffer.length;
     manifest.database.sha256 = computeBufferSha256(sqlBuffer);
+    manifest.database.jsonSha256 = computeBufferSha256(jsonBuffer);
 
     zip.addFile('database.sql', sqlBuffer);
     zip.addFile('database.json', jsonBuffer);
 
-    // 2. Export MinIO documents from all storage buckets
+    // 2. Export MinIO documents from all storage buckets (with pagination)
     const bucketsToExport = [S3_BUCKETS.CREDENTIALS, S3_BUCKETS.ENROLLMENTS, S3_BUCKETS.GENERAL];
     let totalDocBytes = 0;
     let totalDocCount = 0;
 
     for (const bucket of bucketsToExport) {
       try {
-        const listRes = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket }));
-        const objects = listRes.Contents || [];
+        let continuationToken: string | undefined;
+        do {
+          const listRes = await s3Client.send(
+            new ListObjectsV2Command({
+              Bucket: bucket,
+              ContinuationToken: continuationToken,
+            })
+          );
+          const objects = listRes.Contents || [];
 
-        for (const obj of objects) {
-          if (!obj.Key || obj.Key.endsWith('/')) continue;
+          for (const obj of objects) {
+            if (!obj.Key || obj.Key.endsWith('/')) continue;
 
-          try {
-            const getRes = await s3Client.send(
-              new GetObjectCommand({ Bucket: bucket, Key: obj.Key })
-            );
-            if (getRes.Body) {
-              const docBuffer = await streamToBuffer(getRes.Body as Readable);
-              const sha256 = computeBufferSha256(docBuffer);
+            try {
+              const getRes = await s3Client.send(
+                new GetObjectCommand({ Bucket: bucket, Key: obj.Key })
+              );
+              if (getRes.Body) {
+                const docBuffer = await streamToBuffer(getRes.Body as Readable);
+                const sha256 = computeBufferSha256(docBuffer);
 
-              // Safe archive entry path: documents/<bucket>/<cleanKey>
-              const entryPath = `documents/${bucket}/${obj.Key}`;
-              zip.addFile(entryPath, docBuffer);
+                // Safe archive entry path: documents/<bucket>/<cleanKey>
+                const entryPath = `documents/${bucket}/${obj.Key}`;
+                zip.addFile(entryPath, docBuffer);
 
-              manifest.documents.files.push({
-                bucket,
-                key: obj.Key,
-                fileName: path.basename(obj.Key),
-                mimeType: getRes.ContentType || 'application/octet-stream',
-                sizeBytes: docBuffer.length,
-                sha256,
-              });
+                manifest.documents.files.push({
+                  bucket,
+                  key: obj.Key,
+                  fileName: path.basename(obj.Key),
+                  mimeType: getRes.ContentType || 'application/octet-stream',
+                  sizeBytes: docBuffer.length,
+                  sha256,
+                });
 
-              totalDocCount++;
-              totalDocBytes += docBuffer.length;
+                totalDocCount++;
+                totalDocBytes += docBuffer.length;
+              }
+            } catch (objErr) {
+              console.warn(`Could not snapshot document ${bucket}/${obj.Key}:`, objErr);
             }
-          } catch (objErr) {
-            console.warn(`Could not snapshot document ${bucket}/${obj.Key}:`, objErr);
           }
-        }
+
+          continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+        } while (continuationToken);
       } catch {
         // Bucket might be uninitialized or empty
       }
@@ -591,7 +703,7 @@ export class SystemAdminService {
               documentsCount: manifest.documents?.count || 0,
               documentsSizeBytes: manifest.documents?.sizeBytes || 0,
               formatVersion: manifest.formatVersion || '2.0',
-              isVerified: true,
+              isVerified: false,
             });
             continue;
           }
@@ -640,8 +752,7 @@ export class SystemAdminService {
    * Retrieves backup ZIP archive buffer by backupId.
    */
   static async getBackupZipBuffer(backupId: string): Promise<{ buffer: Buffer; fileName: string }> {
-    const root = getBackupsRoot();
-    const zipPath = path.join(root, `${backupId}.zip`);
+    const zipPath = resolveSafeBackupPath(backupId, '.zip');
 
     if (fs.existsSync(zipPath)) {
       return {
@@ -651,7 +762,7 @@ export class SystemAdminService {
     }
 
     // If backup exists as directory, create a zip from it
-    const dirPath = path.join(root, backupId);
+    const dirPath = resolveSafeBackupPath(backupId);
     if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory()) {
       const zip = new AdmZip();
       zip.addLocalFolder(dirPath);
@@ -722,6 +833,13 @@ export class SystemAdminService {
     for (const entry of entries) {
       const name = entry.entryName;
       const rawName = entry.rawEntryName ? entry.rawEntryName.toString('utf8') : name;
+
+      // Reject symbolic links embedded in archive
+      const posixMode = (entry.header.attr >>> 16) & 0xf000;
+      if (posixMode === 0xa000) {
+        errors.push(`Forbidden symbolic link detected in archive: '${name}'.`);
+        continue;
+      }
 
       // 3. Path Traversal Protection (Zip Slip)
       if (
@@ -794,16 +912,24 @@ export class SystemAdminService {
       };
     }
 
-    // 8. Verify Database Dump / JSON presence
+    // 8. Verify Database Dump / JSON presence and checksums
     const dbSqlEntry = zip.getEntry('database.sql');
     const dbJsonEntry = zip.getEntry('database.json');
     if (!dbSqlEntry && !dbJsonEntry) {
       errors.push('Archive is missing database.sql and database.json.');
-    } else if (dbSqlEntry) {
+    }
+    if (dbSqlEntry) {
       const sqlBuffer = dbSqlEntry.getData();
       const sqlSha = computeBufferSha256(sqlBuffer);
       if (manifest.database?.sha256 && sqlSha !== manifest.database.sha256) {
         errors.push('Database dump checksum mismatch between database.sql and manifest.json.');
+      }
+    }
+    if (dbJsonEntry && manifest.database?.jsonSha256) {
+      const jsonBuffer = dbJsonEntry.getData();
+      const jsonSha = computeBufferSha256(jsonBuffer);
+      if (jsonSha !== manifest.database.jsonSha256) {
+        errors.push('Database JSON checksum mismatch between database.json and manifest.json.');
       }
     }
 
@@ -879,7 +1005,9 @@ export class SystemAdminService {
     let dbData: Record<string, any[]> = {};
     if (dbJsonEntry) {
       try {
-        dbData = JSON.parse(dbJsonEntry.getData().toString('utf8'));
+        dbData = decodeDatabaseJsonValue(
+          JSON.parse(dbJsonEntry.getData().toString('utf8'))
+        ) as Record<string, any[]>;
       } catch {
         // ignore
       }
@@ -1025,13 +1153,17 @@ export class SystemAdminService {
 
     let restoreFailed = clearedData.warnings.length > 0;
 
-    // 2. Restore PostgreSQL Database Data
+    // 2. Restore PostgreSQL Database Data using schema-validated parameterized inserts
     if (dbJsonEntry) {
       const restoredData = dbData!;
       const currentVersionIds = new Map<string, string>();
+      const allowedTables = new Set<string>(ALL_DATABASE_TABLES);
+
+      await prisma.$executeRawUnsafe('DELETE FROM "user_sessions"');
 
       // Use foreign-key dependency order for insertion
       for (const table of ALL_DATABASE_TABLES) {
+        if (!allowedTables.has(table)) continue;
         const rows = restoredData[table] || [];
         recordsRestored[table] = 0;
         let conflictRows = 0;
@@ -1044,39 +1176,29 @@ export class SystemAdminService {
           continue;
         }
 
+        const columnMeta = await getTableColumns(prisma, table);
+
         for (const row of rows) {
           try {
             const insertRow = { ...row };
             if (table === 'documents' && insertRow.current_version_id) {
-              currentVersionIds.set(insertRow.id, insertRow.current_version_id);
+              currentVersionIds.set(String(insertRow.id), String(insertRow.current_version_id));
               insertRow.current_version_id = null;
             }
-            const keys = Object.keys(insertRow);
-            const cols = keys.map((k) => `"${k}"`).join(', ');
-            const vals = keys
-              .map((k) => {
-                const v = insertRow[k];
-                if (v === null || v === undefined) return 'NULL';
-                if (v instanceof Date) return `'${v.toISOString()}'`;
-                if (Buffer.isBuffer(v)) return `'\\x${v.toString('hex')}'`;
-                if (Array.isArray(v)) {
-                  const inner = v
-                    .map((item) =>
-                      typeof item === 'string'
-                        ? `"${item.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-                        : item
-                    )
-                    .join(',');
-                  return `'{${inner}}'`;
-                }
-                if (typeof v === 'object') return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
-                if (typeof v === 'boolean' || typeof v === 'number') return v;
-                return `'${String(v).replace(/'/g, "''")}'`;
-              })
-              .join(', ');
+            const validCols = Object.keys(insertRow)
+              .map((k) => columnMeta.get(k))
+              .filter((m): m is TableColumnMeta => Boolean(m));
+            if (validCols.length === 0) {
+              failedRows++;
+              continue;
+            }
+            const cols = validCols.map((m) => `"${m.column_name}"`).join(', ');
+            const placeholders = validCols.map((m, idx) => `$${idx + 1}${formatSqlCast(m)}`).join(', ');
+            const params = validCols.map((m) => normalizeParamValue(m, insertRow[m.column_name]));
 
             const insertedCount = await prisma.$executeRawUnsafe(
-              `INSERT INTO "${table}" (${cols}) VALUES (${vals}) ON CONFLICT DO NOTHING`
+              `INSERT INTO "${table}" (${cols}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`,
+              ...params
             );
             recordsRestored[table] += insertedCount;
             if (insertedCount === 0) conflictRows++;
@@ -1202,9 +1324,12 @@ export class SystemAdminService {
       throw new Error('Selective import requires structured database.json in the archive.');
     }
 
-    const dbData: Record<string, any[]> = JSON.parse(dbJsonEntry.getData().toString('utf8'));
+    const dbData = decodeDatabaseJsonValue(
+      JSON.parse(dbJsonEntry.getData().toString('utf8'))
+    ) as Record<string, any[]>;
     const recordsRestored: Record<string, number> = {};
     const warnings: string[] = [];
+    let totalFailedRows = 0;
     const selected = new Set(options.entityTypes);
 
     // Map entity types to tables
@@ -1241,50 +1366,55 @@ export class SystemAdminService {
 
       const rows = dbData[table] || [];
       recordsRestored[table] = 0;
+      let failedRows = 0;
+      if (rows.length === 0) continue;
+
+      const columnMeta = await getTableColumns(prisma, table);
+      const pkCol = TABLE_PRIMARY_KEYS[table] || 'id';
 
       for (const row of rows) {
         try {
-          const keys = Object.keys(row);
-          const cols = keys.map((k) => `"${k}"`).join(', ');
-          const vals = keys
-            .map((k) => {
-              const v = row[k];
-              if (v === null || v === undefined) return 'NULL';
-              if (v instanceof Date) return `'${v.toISOString()}'`;
-              if (Buffer.isBuffer(v)) return `'\\x${v.toString('hex')}'`;
-              if (Array.isArray(v)) {
-                const inner = v
-                  .map((item) =>
-                    typeof item === 'string'
-                      ? `"${item.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-                      : item
-                  )
-                  .join(',');
-                return `'{${inner}}'`;
-              }
-              if (typeof v === 'object') return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
-              if (typeof v === 'boolean' || typeof v === 'number') return v;
-              return `'${String(v).replace(/'/g, "''")}'`;
-            })
-            .join(', ');
-
-          if (options.conflictResolution === 'overwrite_existing') {
-            const updates = keys
-              .filter((k) => k !== 'id')
-              .map((k) => `"${k}" = EXCLUDED."${k}"`)
-              .join(', ');
-            await prisma.$executeRawUnsafe(
-              `INSERT INTO "${table}" (${cols}) VALUES (${vals}) ON CONFLICT ("id") DO UPDATE SET ${updates}`
-            );
-          } else {
-            await prisma.$executeRawUnsafe(
-              `INSERT INTO "${table}" (${cols}) VALUES (${vals}) ON CONFLICT DO NOTHING`
-            );
+          const validCols = Object.keys(row)
+            .map((k) => columnMeta.get(k))
+            .filter((m): m is TableColumnMeta => Boolean(m));
+          if (validCols.length === 0) {
+            failedRows++;
+            continue;
           }
-          recordsRestored[table]++;
+          const cols = validCols.map((m) => `"${m.column_name}"`).join(', ');
+          const placeholders = validCols.map((m, idx) => `$${idx + 1}${formatSqlCast(m)}`).join(', ');
+          const params = validCols.map((m) => normalizeParamValue(m, row[m.column_name]));
+
+          if (options.conflictResolution === 'overwrite_existing' && columnMeta.has(pkCol)) {
+            const updates = validCols
+              .filter((m) => m.column_name !== pkCol)
+              .map((m) => `"${m.column_name}" = EXCLUDED."${m.column_name}"`)
+              .join(', ');
+            const count = updates
+              ? await prisma.$executeRawUnsafe(
+                  `INSERT INTO "${table}" (${cols}) VALUES (${placeholders}) ON CONFLICT ("${pkCol}") DO UPDATE SET ${updates}`,
+                  ...params
+                )
+              : await prisma.$executeRawUnsafe(
+                  `INSERT INTO "${table}" (${cols}) VALUES (${placeholders}) ON CONFLICT ("${pkCol}") DO NOTHING`,
+                  ...params
+                );
+            recordsRestored[table] += count;
+          } else {
+            const count = await prisma.$executeRawUnsafe(
+              `INSERT INTO "${table}" (${cols}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`,
+              ...params
+            );
+            recordsRestored[table] += count;
+          }
         } catch {
-          // ignore conflict
+          failedRows++;
         }
+      }
+
+      if (failedRows > 0) {
+        totalFailedRows += failedRows;
+        warnings.push(`${failedRows} of ${rows.length} ${table} rows could not be imported due to invalid data or missing references.`);
       }
     }
 
@@ -1317,7 +1447,7 @@ export class SystemAdminService {
     }
 
     return {
-      success: true,
+      success: totalFailedRows === 0 && documentsFailed === 0,
       restoredAt: new Date().toISOString(),
       backupId: validation.manifest.backupId,
       mode: 'selective',
@@ -1422,13 +1552,8 @@ export class SystemAdminService {
       );
     }
 
-    // 3. Reset Business Data first
-    const businessReset = await this.executeResetBusinessData({
-      confirmPhrase: 'RESET BUSINESS DATA',
-      adminUser: options.adminUser,
-      adminPassword: options.adminPassword,
-      mfaCode: options.mfaCode,
-    });
+    // 3. Clear business data directly (avoiding a redundant second safety backup)
+    const businessReset = await clearBusinessData();
 
     const recordsRemoved = { ...businessReset.recordsRemoved };
 
@@ -1443,7 +1568,7 @@ export class SystemAdminService {
     // 5. In Fresh Install: Delete users without audit logs and deactivate any with audit history
     const passwordHash = await bcrypt.hash(initialPassword, 12);
 
-    // Provision or retain initial testing administrator
+    // Provision or retain initial testing administrator (clearing stale MFA/lockout state)
     const adminUser = await prisma.user.upsert({
       where: { email: 'admin' },
       update: {
@@ -1451,6 +1576,12 @@ export class SystemAdminService {
         mustChangePassword: true,
         isActive: true,
         mfaEnabled: false,
+        mfaEnrolledAt: null,
+        totpSecretEncrypted: null,
+        mfaPendingSecretEncrypted: null,
+        lastTotpTimestamp: null,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
         role: UserRole.super_admin,
       },
       create: {
@@ -1503,8 +1634,8 @@ export class SystemAdminService {
     });
     await prisma.systemSetting.upsert({
       where: { key: 'mfa_policy' },
-      update: { value: 'optional' },
-      create: { key: 'mfa_policy', value: 'optional' },
+      update: { value: 'mandatory' },
+      create: { key: 'mfa_policy', value: 'mandatory' },
     });
     await prisma.systemSetting.upsert({
       where: { key: 'bootstrap_completed' },
