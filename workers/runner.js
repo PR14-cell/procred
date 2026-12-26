@@ -45105,51 +45105,92 @@ var import_fs = __toESM(require("fs"));
 
 // src/lib/queue/expiration-queue.ts
 var import_bullmq = __toESM(require_cjs());
-var redisUrl = process.env.REDIS_URL || (process.env.NODE_ENV === "production" ? "" : "redis://localhost:6379");
-if (process.env.NODE_ENV === "production" && !redisUrl) {
-  throw new Error("REDIS_URL must be configured in production.");
+function parseBullRedisConnection() {
+  const redisUrl = process.env.REDIS_URL || (process.env.NODE_ENV === "production" ? "" : "redis://localhost:6379");
+  if (process.env.NODE_ENV === "production" && !redisUrl) {
+    throw new Error("REDIS_URL must be configured in production.");
+  }
+  const parsedUrl = new URL(redisUrl);
+  return {
+    host: parsedUrl.hostname || "localhost",
+    port: Number(parsedUrl.port) || 6379,
+    password: parsedUrl.password || void 0,
+    maxRetriesPerRequest: null
+    // Required by BullMQ
+  };
 }
-var parsedUrl = new URL(redisUrl);
-var bullRedisConnection = {
-  host: parsedUrl.hostname || "localhost",
-  port: Number(parsedUrl.port) || 6379,
-  password: parsedUrl.password || void 0,
-  maxRetriesPerRequest: null
-  // Required by BullMQ
-};
-var expirationQueue = new import_bullmq.Queue("expiration-scanner", {
-  connection: bullRedisConnection,
-  defaultJobOptions: {
-    attempts: 3,
-    backoff: {
-      type: "exponential",
-      delay: 5e3
+var bullRedisConnection = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      return Reflect.get(parseBullRedisConnection(), prop);
     },
-    removeOnComplete: 100,
-    removeOnFail: 200
+    ownKeys() {
+      return Reflect.ownKeys(parseBullRedisConnection());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      const desc = Object.getOwnPropertyDescriptor(parseBullRedisConnection(), prop);
+      return desc ? { ...desc, configurable: true } : void 0;
+    }
+  }
+);
+var _expirationQueue = null;
+function getExpirationQueue() {
+  if (_expirationQueue) return _expirationQueue;
+  _expirationQueue = new import_bullmq.Queue("expiration-scanner", {
+    connection: parseBullRedisConnection(),
+    defaultJobOptions: {
+      attempts: 3,
+      backoff: {
+        type: "exponential",
+        delay: 5e3
+      },
+      removeOnComplete: 100,
+      removeOnFail: 200
+    }
+  });
+  return _expirationQueue;
+}
+var expirationQueue = new Proxy({}, {
+  get(_target, prop, receiver) {
+    const queue = getExpirationQueue();
+    const value = Reflect.get(queue, prop, receiver);
+    return typeof value === "function" ? value.bind(queue) : value;
   }
 });
 
 // src/lib/queue/redis.ts
 var import_ioredis = __toESM(require_built3());
-var redisUrl2 = process.env.REDIS_URL || (process.env.NODE_ENV === "production" ? "" : "redis://localhost:6379");
-if (process.env.NODE_ENV === "production" && !redisUrl2) {
-  throw new Error("REDIS_URL must be configured in production.");
-}
 var globalForRedis = global;
-var redis = globalForRedis.redis || new import_ioredis.default(redisUrl2, {
-  maxRetriesPerRequest: 3,
-  lazyConnect: true
-});
-if (process.env.NODE_ENV !== "production") {
-  globalForRedis.redis = redis;
+function getRedisClient() {
+  if (globalForRedis.redis) {
+    return globalForRedis.redis;
+  }
+  const redisUrl = process.env.REDIS_URL || (process.env.NODE_ENV === "production" ? "" : "redis://localhost:6379");
+  if (process.env.NODE_ENV === "production" && !redisUrl) {
+    throw new Error("REDIS_URL must be configured in production.");
+  }
+  const client = new import_ioredis.default(redisUrl, {
+    maxRetriesPerRequest: 3,
+    lazyConnect: true
+  });
+  globalForRedis.redis = client;
+  return client;
 }
+var redis = new Proxy({}, {
+  get(_target, prop, receiver) {
+    const client = getRedisClient();
+    const value = Reflect.get(client, prop, receiver);
+    return typeof value === "function" ? value.bind(client) : value;
+  }
+});
 async function checkRedisHealth() {
   try {
-    if (redis.status !== "ready" && redis.status !== "connecting") {
-      await redis.connect();
+    const client = getRedisClient();
+    if (client.status !== "ready" && client.status !== "connecting") {
+      await client.connect();
     }
-    const pong = await redis.ping();
+    const pong = await client.ping();
     return pong === "PONG";
   } catch (error2) {
     console.error("[RedisHealthCheckFailed]", error2);

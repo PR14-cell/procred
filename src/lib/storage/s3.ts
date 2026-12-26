@@ -10,25 +10,35 @@ import { createHash, randomUUID } from 'crypto';
 import path from 'path';
 
 const endpoint = process.env.S3_ENDPOINT || 'http://localhost:9000';
-const accessKeyId =
-  process.env.S3_ACCESS_KEY ||
-  (process.env.NODE_ENV === 'production' ? '' : 'minioadmin');
-const secretAccessKey =
-  process.env.S3_SECRET_KEY ||
-  (process.env.NODE_ENV === 'production' ? '' : 'miniopassword123');
+const isProduction = process.env.NODE_ENV === 'production';
 
-if (process.env.NODE_ENV === 'production' && (!accessKeyId || !secretAccessKey)) {
-  throw new Error('S3_ACCESS_KEY and S3_SECRET_KEY must be configured in production.');
+let _s3ClientInstance: S3Client | null = null;
+
+function getS3Client(): S3Client {
+  if (_s3ClientInstance) return _s3ClientInstance;
+  const accessKeyId = process.env.S3_ACCESS_KEY || (isProduction ? '' : 'minioadmin');
+  const secretAccessKey = process.env.S3_SECRET_KEY || (isProduction ? '' : 'miniopassword123');
+  if (isProduction && (!accessKeyId || !secretAccessKey)) {
+    throw new Error('S3_ACCESS_KEY and S3_SECRET_KEY must be configured in production.');
+  }
+  _s3ClientInstance = new S3Client({
+    endpoint,
+    region: 'us-east-1',
+    credentials: {
+      accessKeyId,
+      secretAccessKey,
+    },
+    forcePathStyle: true, // Required for MinIO
+  });
+  return _s3ClientInstance;
 }
 
-export const s3Client = new S3Client({
-  endpoint,
-  region: 'us-east-1',
-  credentials: {
-    accessKeyId,
-    secretAccessKey,
+export const s3Client = new Proxy({} as S3Client, {
+  get(_target, prop, receiver) {
+    const client = getS3Client();
+    const value = Reflect.get(client, prop, receiver);
+    return typeof value === 'function' ? value.bind(client) : value;
   },
-  forcePathStyle: true, // Required for MinIO
 });
 
 export const S3_BUCKETS = {
