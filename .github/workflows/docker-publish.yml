@@ -35,12 +35,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Sync migration Prisma files
-        run: |
-          rm -rf migration/prisma
-          mkdir -p migration/prisma
-          cp -a prisma/. migration/prisma/
-
       - name: Generate app image tags
         id: app_meta
         uses: docker/metadata-action@v5
@@ -79,7 +73,7 @@ jobs:
       - name: Build and publish migration image
         uses: docker/build-push-action@v6
         with:
-          context: ./migration
+          context: .
           file: ./migration/Dockerfile
           push: true
           tags: ${{ steps.migration_meta.outputs.tags }}

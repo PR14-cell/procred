@@ -13,5 +13,5 @@ services:
 
   migration:
     build:
-      context: ./migration
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: migration/Dockerfile
