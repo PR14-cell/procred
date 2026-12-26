@@ -1,7 +1,9 @@
 #!/bin/sh
 # ==============================================================================
-# Dual-Role PostgreSQL Initialization Script
-# Executed automatically by PostgreSQL container on initial database creation
+# Dual-Role PostgreSQL Initialization Script (Optional / Standalone Postgres)
+# Note: Docker Compose no longer requires mounting this script because
+# migration/entrypoint.mjs idempotently creates/updates credentialing_app and
+# applies grants on both fresh and existing databases before and after migrating.
 # ==============================================================================
 set -e
 

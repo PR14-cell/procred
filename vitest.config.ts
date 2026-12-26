@@ -7,6 +7,7 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 15000,
     setupFiles: ['./vitest.setup.ts'],
+    exclude: ['**/node_modules/**', '**/.next/**', '**/dist/**'],
   },
   resolve: {
     alias: {

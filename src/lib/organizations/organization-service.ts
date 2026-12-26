@@ -201,7 +201,7 @@ export class OrganizationService {
     let decryptedTaxId: string | null = null;
     if (options.revealTaxId && org.taxIdEncrypted) {
       try {
-        decryptedTaxId = decrypt(org.taxIdEncrypted, 'organization.taxId');
+        decryptedTaxId = decrypt(Buffer.from(org.taxIdEncrypted), 'organization.taxId');
         if (options.actor) {
           await logAuditEvent({
             userId: options.actor.userId,

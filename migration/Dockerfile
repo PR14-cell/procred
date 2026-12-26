@@ -5,7 +5,8 @@ WORKDIR /migration
 
 COPY migration/package.json migration/package-lock.json ./
 RUN npm ci --omit=dev && ./node_modules/.bin/prisma --version
+COPY migration/entrypoint.mjs ./entrypoint.mjs
 COPY prisma ./prisma
 
 ENV NODE_ENV=production
-ENTRYPOINT ["npx", "--no-install", "prisma", "migrate", "deploy"]
+ENTRYPOINT ["node", "/migration/entrypoint.mjs"]

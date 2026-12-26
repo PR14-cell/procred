@@ -1,7 +1,7 @@
 import { authenticator } from 'otplib';
 import QRCode from 'qrcode';
 import crypto from 'crypto';
-import { getEncryptionKey } from '@/lib/encryption/aes';
+import { getEncryptionKey, getPreviousEncryptionKey } from '@/lib/encryption/aes';
 
 authenticator.options = {
   window: 1, // Allow 1 step before/after for slight clock drift
@@ -70,6 +70,24 @@ export function getRecoveryCodeKey(): Buffer {
 }
 
 /**
+ * Derives HMAC keys for recovery code verification across current ENCRYPTION_KEY
+ * and optional ENCRYPTION_KEY_PREVIOUS during key rotation.
+ */
+export function getRecoveryCodeVerificationKeys(): Buffer[] {
+  const primaryEncKey = getEncryptionKey();
+  const keys = [
+    Buffer.from(crypto.hkdfSync('sha256', primaryEncKey, Buffer.alloc(0), 'recovery-code', 32)),
+  ];
+  const prevEncKey = getPreviousEncryptionKey();
+  if (prevEncKey && !prevEncKey.equals(primaryEncKey)) {
+    keys.push(
+      Buffer.from(crypto.hkdfSync('sha256', prevEncKey, Buffer.alloc(0), 'recovery-code', 32))
+    );
+  }
+  return keys;
+}
+
+/**
  * Generates formatted cryptographically random recovery codes.
  * Generates 10 codes with at least 80 bits (10 bytes = 20 hex characters) of randomness each.
  * Returns raw codes to display ONCE to the user during enrollment.
@@ -95,9 +113,20 @@ export function hashRecoveryCode(code: string): string {
 
 /**
  * Constant-time verification of a raw recovery code against stored HMAC-SHA256 hash.
+ * Checks current ENCRYPTION_KEY and optional ENCRYPTION_KEY_PREVIOUS so existing unused
+ * recovery codes remain valid during key rotation.
  */
 export function verifyRecoveryCode(rawCode: string, storedHmac: string): boolean {
-  const incomingHmac = hashRecoveryCode(rawCode);
-  if (incomingHmac.length !== storedHmac.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(incomingHmac), Buffer.from(storedHmac));
+  const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const storedBuf = Buffer.from(storedHmac);
+  const keys = getRecoveryCodeVerificationKeys();
+  let matched = false;
+  for (const key of keys) {
+    const incomingHmac = crypto.createHmac('sha256', key).update(normalized, 'utf8').digest('hex');
+    const incomingBuf = Buffer.from(incomingHmac);
+    if (incomingBuf.length === storedBuf.length && crypto.timingSafeEqual(incomingBuf, storedBuf)) {
+      matched = true;
+    }
+  }
+  return matched;
 }

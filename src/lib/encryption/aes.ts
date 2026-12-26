@@ -98,18 +98,19 @@ const STANDARD_CONTEXTS = [
  * - Strict context verification when context parameter is provided.
  * - Legacy unversioned/v1 format: [12-byte IV][16-byte Auth Tag][Ciphertext] without AAD.
  */
-export function decrypt(encryptedBuffer: Buffer, context?: string): string {
+export function decrypt(encryptedBuffer: Buffer | Uint8Array, context?: string): string {
   if (!encryptedBuffer || encryptedBuffer.length < IV_LENGTH + AUTH_TAG_LENGTH) {
     throw new Error('Invalid encrypted buffer format: too short.');
   }
 
+  const input = Buffer.isBuffer(encryptedBuffer) ? encryptedBuffer : Buffer.from(encryptedBuffer);
   const keys = getDecryptionKeys();
-  const isV2 = encryptedBuffer[0] === VERSION_BYTE && encryptedBuffer.length >= 1 + IV_LENGTH + AUTH_TAG_LENGTH;
+  const isV2 = input[0] === VERSION_BYTE && input.length >= 1 + IV_LENGTH + AUTH_TAG_LENGTH;
 
   if (isV2) {
-    const iv = encryptedBuffer.subarray(1, 1 + IV_LENGTH);
-    const authTag = encryptedBuffer.subarray(1 + IV_LENGTH, 1 + IV_LENGTH + AUTH_TAG_LENGTH);
-    const ciphertext = encryptedBuffer.subarray(1 + IV_LENGTH + AUTH_TAG_LENGTH);
+    const iv = input.subarray(1, 1 + IV_LENGTH);
+    const authTag = input.subarray(1 + IV_LENGTH, 1 + IV_LENGTH + AUTH_TAG_LENGTH);
+    const ciphertext = input.subarray(1 + IV_LENGTH + AUTH_TAG_LENGTH);
 
     // If context is explicitly provided, require that exact context AAD.
     // If context is omitted, test without AAD first, then test standard known contexts.
@@ -134,9 +135,9 @@ export function decrypt(encryptedBuffer: Buffer, context?: string): string {
   }
 
   // Legacy fallback: unversioned format [12-byte IV][16-byte Auth Tag][Ciphertext] without AAD
-  const legacyIv = encryptedBuffer.subarray(0, IV_LENGTH);
-  const legacyAuthTag = encryptedBuffer.subarray(IV_LENGTH, IV_LENGTH + AUTH_TAG_LENGTH);
-  const legacyCiphertext = encryptedBuffer.subarray(IV_LENGTH + AUTH_TAG_LENGTH);
+  const legacyIv = input.subarray(0, IV_LENGTH);
+  const legacyAuthTag = input.subarray(IV_LENGTH, IV_LENGTH + AUTH_TAG_LENGTH);
+  const legacyCiphertext = input.subarray(IV_LENGTH + AUTH_TAG_LENGTH);
 
   for (const key of keys) {
     try {

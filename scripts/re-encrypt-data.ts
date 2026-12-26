@@ -5,19 +5,30 @@ import { encrypt, decrypt } from '../src/lib/encryption/aes';
  * scripts/re-encrypt-data.ts
  *
  * Migrates and re-encrypts database records to Version 2 ciphertext format
- * with bound Additional Authenticated Data (AAD) contexts:
+ * under the current ENCRYPTION_KEY with bound Additional Authenticated Data (AAD) contexts:
  * - Provider SSN: "provider.ssn"
  * - Organization Tax ID: "organization.taxId"
- * - User TOTP Secret: "user.totp_secret"
+ * - User TOTP Secret (active + pending): "user.totp_secret"
  * - Credential Password: "credential.password"
+ *
+ * Usage:
+ *   npx tsx scripts/re-encrypt-data.ts --dry-run   # verify all rows decrypt cleanly
+ *   npx tsx scripts/re-encrypt-data.ts             # re-encrypt all rows under ENCRYPTION_KEY
+ *
+ * Exit code is non-zero if any row fails decryption or re-encryption.
+ * Do NOT remove ENCRYPTION_KEY_PREVIOUS until this script exits 0 with 0 failures.
  */
 async function main() {
-  console.log('--- Starting Data Re-Encryption Migration (Version 2 Ciphertext + AAD) ---');
+  const dryRun = process.argv.includes('--dry-run');
+  console.log(
+    `--- Data Re-Encryption Migration (Version 2 Ciphertext + AAD)${dryRun ? ' [DRY RUN]' : ''} ---`
+  );
 
   let providerCount = 0;
   let orgCount = 0;
   let userCount = 0;
   let credCount = 0;
+  let failureCount = 0;
 
   // 1. Re-encrypt Provider SSNs
   const providers = await prisma.provider.findMany({
@@ -29,16 +40,17 @@ async function main() {
     if (p.ssnEncrypted) {
       try {
         const raw = Buffer.from(p.ssnEncrypted);
-        // Only re-encrypt if not already v2 or to ensure consistent context
         const plaintext = decrypt(raw, 'provider.ssn');
-        const reEncrypted = encrypt(plaintext, 'provider.ssn');
-
-        await prisma.provider.update({
-          where: { id: p.id },
-          data: { ssnEncrypted: reEncrypted },
-        });
+        if (!dryRun) {
+          const reEncrypted = encrypt(plaintext, 'provider.ssn');
+          await prisma.provider.update({
+            where: { id: p.id },
+            data: { ssnEncrypted: reEncrypted },
+          });
+        }
         providerCount++;
       } catch (err) {
+        failureCount++;
         console.error(`Failed to re-encrypt provider ${p.id}:`, err);
       }
     }
@@ -55,14 +67,16 @@ async function main() {
       try {
         const raw = Buffer.from(org.taxIdEncrypted);
         const plaintext = decrypt(raw, 'organization.taxId');
-        const reEncrypted = encrypt(plaintext, 'organization.taxId');
-
-        await prisma.organization.update({
-          where: { id: org.id },
-          data: { taxIdEncrypted: reEncrypted },
-        });
+        if (!dryRun) {
+          const reEncrypted = encrypt(plaintext, 'organization.taxId');
+          await prisma.organization.update({
+            where: { id: org.id },
+            data: { taxIdEncrypted: reEncrypted },
+          });
+        }
         orgCount++;
       } catch (err) {
+        failureCount++;
         console.error(`Failed to re-encrypt organization ${org.id}:`, err);
       }
     }
@@ -91,13 +105,16 @@ async function main() {
         updateData.mfaPendingSecretEncrypted = encrypt(plaintext, 'user.totp_secret');
       }
       if (Object.keys(updateData).length > 0) {
-        await prisma.user.update({
-          where: { id: u.id },
-          data: updateData,
-        });
+        if (!dryRun) {
+          await prisma.user.update({
+            where: { id: u.id },
+            data: updateData,
+          });
+        }
         userCount++;
       }
     } catch (err) {
+      failureCount++;
       console.error(`Failed to re-encrypt user ${u.id}:`, err);
     }
   }
@@ -113,24 +130,34 @@ async function main() {
       try {
         const raw = Buffer.from(c.passwordEncrypted);
         const plaintext = decrypt(raw, 'credential.password');
-        const reEncrypted = encrypt(plaintext, 'credential.password');
-
-        await prisma.caqhProfile.update({
-          where: { id: c.id },
-          data: { passwordEncrypted: reEncrypted },
-        });
+        if (!dryRun) {
+          const reEncrypted = encrypt(plaintext, 'credential.password');
+          await prisma.caqhProfile.update({
+            where: { id: c.id },
+            data: { passwordEncrypted: reEncrypted },
+          });
+        }
         credCount++;
       } catch (err) {
+        failureCount++;
         console.error(`Failed to re-encrypt CAQH profile ${c.id}:`, err);
       }
     }
   }
 
-  console.log(`Re-encryption complete:`);
-  console.log(`- Providers re-encrypted: ${providerCount}`);
-  console.log(`- Organizations re-encrypted: ${orgCount}`);
-  console.log(`- Users re-encrypted: ${userCount}`);
-  console.log(`- Credentials re-encrypted: ${credCount}`);
+  console.log(dryRun ? 'Dry-run verification complete:' : 'Re-encryption complete:');
+  console.log(`- Providers ${dryRun ? 'verified' : 're-encrypted'}: ${providerCount}`);
+  console.log(`- Organizations ${dryRun ? 'verified' : 're-encrypted'}: ${orgCount}`);
+  console.log(`- Users ${dryRun ? 'verified' : 're-encrypted'}: ${userCount}`);
+  console.log(`- Credentials ${dryRun ? 'verified' : 're-encrypted'}: ${credCount}`);
+  console.log(`- Failures: ${failureCount}`);
+
+  if (failureCount > 0) {
+    console.error(
+      'ERROR: One or more records failed decryption/re-encryption. Keep ENCRYPTION_KEY_PREVIOUS configured and investigate the IDs listed above.'
+    );
+    process.exitCode = 1;
+  }
 }
 
 main()

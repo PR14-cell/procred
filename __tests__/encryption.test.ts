@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import crypto from 'crypto';
 import { encrypt, decrypt, getEncryptionKey } from '@/lib/encryption/aes';
+import { hashRecoveryCode, verifyRecoveryCode } from '@/lib/auth/totp';
 
 describe('AES-256-GCM Encryption Foundation', () => {
   const originalEnv = { ...process.env };
@@ -114,6 +115,55 @@ describe('AES-256-GCM Encryption Foundation', () => {
       // 4. Encrypting new data uses the new key
       const encryptedUnderNewKey = encrypt('new_data', 'credential.password');
       expect(decrypt(encryptedUnderNewKey, 'credential.password')).toBe('new_data');
+    });
+
+    it('rotates organization.taxId and provider.ssn (including Uint8Array input) via ENCRYPTION_KEY_PREVIOUS', () => {
+      const oldKeyHex = '3333333333333333333333333333333333333333333333333333333333333334';
+      const newKeyHex = '4444444444444444444444444444444444444444444444444444444444444445';
+
+      process.env.ENCRYPTION_KEY = oldKeyHex;
+      delete process.env.ENCRYPTION_KEY_PREVIOUS;
+
+      const oldTaxIdEnc = encrypt('123456789', 'organization.taxId');
+      const oldSsnEnc = encrypt('987654321', 'provider.ssn');
+
+      process.env.ENCRYPTION_KEY = newKeyHex;
+      process.env.ENCRYPTION_KEY_PREVIOUS = oldKeyHex;
+
+      // Simulate Prisma Bytes returned as Uint8Array
+      expect(decrypt(new Uint8Array(oldTaxIdEnc), 'organization.taxId')).toBe('123456789');
+      expect(decrypt(new Uint8Array(oldSsnEnc), 'provider.ssn')).toBe('987654321');
+      // Wrong context must still fail even with rotation key
+      expect(() => decrypt(oldTaxIdEnc, 'provider.ssn')).toThrow();
+    });
+
+    it('rejects malformed ENCRYPTION_KEY_PREVIOUS instead of silently ignoring it', () => {
+      process.env.ENCRYPTION_KEY_PREVIOUS = 'not-a-valid-hex-key';
+      const encrypted = encrypt('sample', 'organization.taxId');
+      expect(() => decrypt(encrypted, 'organization.taxId')).toThrow(/64-character hex string/);
+    });
+
+    it('keeps existing MFA recovery codes verifiable during ENCRYPTION_KEY rotation', () => {
+      const oldKeyHex = '5555555555555555555555555555555555555555555555555555555555555556';
+      const newKeyHex = '6666666666666666666666666666666666666666666666666666666666666667';
+      const rawCode = 'ABCD-1234-EF56-7890-1234';
+
+      process.env.ENCRYPTION_KEY = oldKeyHex;
+      delete process.env.ENCRYPTION_KEY_PREVIOUS;
+      const oldHash = hashRecoveryCode(rawCode);
+
+      // Rotate key: keep old key in ENCRYPTION_KEY_PREVIOUS
+      process.env.ENCRYPTION_KEY = newKeyHex;
+      process.env.ENCRYPTION_KEY_PREVIOUS = oldKeyHex;
+      expect(verifyRecoveryCode(rawCode, oldHash)).toBe(true);
+      expect(verifyRecoveryCode('FFFF-FFFF-FFFF-FFFF-FFFF', oldHash)).toBe(false);
+
+      // New hashes use the new key and no longer match after removing ENCRYPTION_KEY_PREVIOUS
+      const newHash = hashRecoveryCode(rawCode);
+      expect(newHash).not.toBe(oldHash);
+      delete process.env.ENCRYPTION_KEY_PREVIOUS;
+      expect(verifyRecoveryCode(rawCode, oldHash)).toBe(false);
+      expect(verifyRecoveryCode(rawCode, newHash)).toBe(true);
     });
   });
 });
