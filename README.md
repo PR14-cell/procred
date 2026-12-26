@@ -1,108 +1,54 @@
 # Provider Credentialing & Payer Enrollment Management System
 
-An enterprise-grade, web-based healthcare provider credentialing and payer enrollment tracking system built with **Next.js 14 (App Router)**, **TypeScript**, **PostgreSQL 16**, **Prisma ORM**, **MinIO (S3-compatible object storage)**, **Redis 7 & BullMQ**, and **Caddy (Automatic HTTPS)**.
+Web-based healthcare provider credentialing and payer enrollment platform built with **Next.js 16 (App Router)**, **React 18**, **TypeScript**, **PostgreSQL 16**, **Prisma 5**, **MinIO (S3-compatible object storage)**, and **Redis 7 + BullMQ**.
 
----
+## Features
+- **Provider Management**: Demographics, 10-digit NPI validation, AES-256-GCM encrypted SSN/Tax ID (v2 + AAD context binding + key rotation), specialties, locations, and organizations.
+- **Credential & Expiration Tracking**: State licenses, DEA registrations, board certifications, malpractice insurance, and 120-day CAQH attestation cycles.
+- **Payer Enrollments**: Individual and group enrollment tracking, status history, follow-up logs, missing-item checklists, and revalidation alerts.
+- **Document Vault**: MinIO-backed storage with magic-byte validation, SHA-256 integrity checks, versioning, and authenticated streaming downloads.
+- **Security & Mandatory MFA**: Two-stage TOTP authentication with replay prevention, single-use HMAC recovery codes, Redis rate limiting, account lockout, step-up TOTP on privileged actions, dual PostgreSQL roles (`credentialing_admin` / `credentialing_app`), and append-only audit logs with database triggers.
+- **Operations & Portability**: Assignable tasks, notes, executive dashboards, CSV exports, BullMQ background worker (`workers/runner.js`), and ZIP backup/restore/reset tools.
 
-## 1. System Overview & Capabilities
+## Quick Deploy (Works on Any IP or Domain)
 
-The system automates and streamlines complex healthcare administration workflows:
+1. Copy `.env.example` to `.env` and fill in generated secrets:
+   ```bash
+   cp .env.example .env
+   openssl rand -hex 32   # run separately for DB_ADMIN_PASSWORD, DB_APP_PASSWORD, REDIS_PASSWORD, MINIO_PASSWORD, ENCRYPTION_KEY, NEXTAUTH_SECRET, INITIAL_SETUP_TOKEN
+   ```
+   Defaults bind the app to **`0.0.0.0:3080`** (`HOST_APP_BIND_IP=0.0.0.0`, `HOST_APP_PORT=3080`) with `COOKIE_SECURE=auto`, so it is immediately reachable at `http://<SERVER_IP>:3080` or behind any HTTPS reverse proxy (Nginx Proxy Manager, Caddy, Traefik, Cloudflare Tunnel).
 
-- **Provider Lifecycle Management**: Comprehensive demographics, 10-digit NPI validation, AES-256-GCM encrypted SSN storage, multi-specialty taxonomy code assignments, and physical practice location tracking.
-- **Multi-Credential Tracking**: Active monitoring of State Medical Licenses, DEA Registrations, Board Certifications, and Malpractice Insurance with configurable expiration alert windows (90, 60, 30, and 14 days) and 120-day CAQH re-attestation cycles.
-- **Payer Enrollment Operations**: Tracking of individual and group enrollments, structured follow-up logs, status history state transitions, and revalidation dates.
-- **Document Management & Storage**: S3-compatible document vault (MinIO) with pre-signed upload/download URLs, SHA-256 integrity verification, immutable audit logging, and automated orphan cleanup.
-- **Operational Workflow Engine**: Assignable staff tasks with priority queuing, due date tracking, overdue alerts, and polymorphic entity notes.
-- **Analytics & Executive Dashboards**: Real-time KPI summaries, credential expiration timelines, enrollment conversion rates, workload distribution charts, and CSV data export.
-- **Background Automation & Notifications**: 5 dedicated BullMQ queues powered by Redis, automated expiration scanners, daily morning digests, in-app notification center with live unread badge, and user email preference controls.
-- **Bulk Operations (Phase 9)**: High-speed CSV provider onboarding with validation preview and batch enrollment matrix creation across providers and payers.
-- **Security & Compliance Hardening**: Strict dual-role PostgreSQL architecture (`credentialing_admin` vs `credentialing_app`), database triggers blocking audit log tampering, Content Security Policy (CSP) headers, and strict synthetic/fictional test data safeguards.
-
----
-
-## 2. Technology Stack
-
-| Layer | Technology | Purpose |
-|---|---|---|
-| **Framework** | Next.js 14.2 (App Router) | Server components, dynamic API routes, optimized static pages |
-| **Language** | TypeScript 5.4 | Strict type-safety across schemas, models, and API boundaries |
-| **Database** | PostgreSQL 16 (Alpine) | Relational persistence, JSONB, foreign keys, triggers |
-| **ORM** | Prisma 5.22 | Type-safe query generation and migration management |
-| **Object Storage** | MinIO (S3 API) | Encrypted, self-hosted document storage with presigned URLs |
-| **Queue / Cache** | Redis 7 + BullMQ | Distributed task queues, delayed jobs, and high-speed cache |
-| **Reverse Proxy** | Caddy 2 (Alpine) | Reverse proxy with automated TLS termination and security headers |
-| **Testing** | Vitest 1.6 | Comprehensive unit, integration, and security regression test suites |
-
----
-
-## 3. Architecture & Security Foundation
-
-### Dual-Role PostgreSQL Architecture (Correction C1)
-1. `credentialing_admin`: Administrative role with full DDL/DML permissions used exclusively for database migrations and initial schema setup.
-2. `credentialing_app`: Application runtime role with strictly limited privileges (`SELECT`, `INSERT`, `UPDATE`, `DELETE`).
-3. **Immutable Audit Logs**: The `audit_logs` table has a `BEFORE UPDATE OR DELETE` PostgreSQL trigger that raises an uncatchable exception, and `TRUNCATE`, `UPDATE`, `DELETE` are revoked from the application role.
-
-### Cryptographic Security & Privacy
-- **SSN & Sensitive Demographics**: Encrypted at rest using AES-256-GCM via `src/lib/encryption/aes.ts`.
-- **Session Tokens**: Cryptographically signed JWTs using `jose` with HS-256, HTTP-only secure cookie enforcement, and role-based access control (RBAC).
-- **HTTP Security Headers**: Strict Content-Security-Policy (CSP), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Strict-Transport-Security`.
-
----
-
-## 4. Getting Started & Development
-
-### Prerequisites
-- Node.js 20+ and npm
-- Docker and Docker Compose
-- Git
-
-### Local Setup
-1. Copy `.env.example` to `.env` and replace all `CHANGE_ME` and `REPLACE_WITH` values with unique local secrets. Preserve the same `ENCRYPTION_KEY` when reusing local data.
-2. Build and start the complete stack from the project root:
-   ```powershell
+2. Start using published GHCR images (recommended):
+   ```bash
+   docker compose pull
+   docker compose up -d
+   ```
+   Or build directly from this repository:
+   ```bash
    docker compose -f compose.yaml -f compose.local.yaml up --build -d
    ```
-3. Check startup and database migration status:
-   ```powershell
-   docker compose ps
-   docker compose logs --tail=50 migration app worker
-   Invoke-RestMethod http://localhost:3000/api/health
+
+3. Verify health and complete first-time admin setup:
+   ```bash
+   curl http://localhost:3080/api/health
+   # or from another machine:
+   curl http://<SERVER_IP>:3080/api/health
    ```
-   The local Compose overlay builds app, worker, and migration images from source. PostgreSQL, Redis, MinIO, and backup archives use named volumes.
+   Open `http://<SERVER_IP>:3080/setup` and use your `INITIAL_SETUP_TOKEN` to create the initial `super_admin` and enroll MFA.
 
----
+See [DEPLOYMENT.md](DEPLOYMENT.md) for reverse-proxy, TrueNAS/Dockge, upgrade, and backup/restore details.
 
-## 5. Verification & Testing
+## Local Development & Verification
 
-### Test Suite Execution
 ```bash
-# Run all unit and integration tests (200+ tests)
-npx vitest run --fileParallelism=false
-
-# Run TypeScript type check
-npx tsc --noEmit
-
-# Run Next.js linter
+npm ci
+npm run db:generate
+npm run db:deploy
 npm run lint
-
-# Build production bundle
+npx tsc --noEmit
+npm test
 npm run build
 ```
 
----
-
-## 6. Disaster Recovery & Backups
-
-Cross-platform backup and restoration scripts are located in `scripts/`:
-- **Linux/macOS**: `scripts/backup.sh` and `scripts/restore.sh`
-- **Windows / PowerShell**: `scripts/backup.ps1` and `scripts/restore.ps1`
-
-### Creating a Backup
-```powershell
-.\scripts\backup.ps1 -BackupDir "./backups"
-```
-
-### Restoring from Backup
-```powershell
-.\scripts\restore.ps1 -PgBackupPath "./backups/postgres_YYYYMMDD_HHMMSS.sql"
-```
+Operational scripts live under `scripts/` (`backup.sh`/`backup.ps1`, `restore.sh`/`restore.ps1`, `re-encrypt-data.ts`, `seed-fictional-providers.ts`).

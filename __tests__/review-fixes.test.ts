@@ -16,6 +16,9 @@ import { encrypt, decrypt } from '../src/lib/encryption/aes';
 import { SystemAdminService } from '../src/lib/system/system-admin-service';
 import { BackupService } from '../src/lib/backup/backup-service';
 import { triggerJob } from '../src/lib/queue/job-manager';
+import { isSecureContext } from '../src/lib/auth/cookies';
+import { middleware } from '../src/middleware';
+import { NextRequest } from 'next/server';
 
 describe('Code Review Security & Correctness Regression Tests', () => {
   const originalEncKey = process.env.ENCRYPTION_KEY;
@@ -192,6 +195,65 @@ describe('Code Review Security & Correctness Regression Tests', () => {
       await expect(triggerJob('email-dispatch', 'arbitrary-untrusted-job')).rejects.toThrow(
         /Unsupported job/i
       );
+    });
+  });
+
+  describe('any-IP hosting, cookie security, and reverse-proxy redirects', () => {
+    it('honors COOKIE_SECURE=false even in production and auto-detects HTTP vs HTTPS per request', () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevCookieSecure = process.env.COOKIE_SECURE;
+      try {
+        (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+        process.env.COOKIE_SECURE = 'false';
+        expect(isSecureContext(new Request('http://203.0.113.10:3080/api/v1/auth/login'))).toBe(false);
+
+        process.env.COOKIE_SECURE = 'auto';
+        expect(isSecureContext(new Request('http://192.168.1.50:3080/api/v1/auth/login'))).toBe(false);
+        expect(isSecureContext(new Request('http://203.0.113.10:3080/api/v1/auth/login'))).toBe(false);
+        expect(
+          isSecureContext(
+            new Request('http://127.0.0.1:3000/api/v1/auth/login', {
+              headers: { 'x-forwarded-proto': 'https' },
+            })
+          )
+        ).toBe(true);
+      } finally {
+        (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+        if (prevCookieSecure !== undefined) process.env.COOKIE_SECURE = prevCookieSecure;
+        else delete process.env.COOKIE_SECURE;
+      }
+    });
+
+    it('redirects unauthenticated requests using the public Host/X-Forwarded-Host instead of 0.0.0.0:3000', async () => {
+      const prevSecret = process.env.NEXTAUTH_SECRET;
+      process.env.NEXTAUTH_SECRET = 'test_secret_for_middleware_redirect_check_min_32';
+      try {
+        const req = new NextRequest('http://0.0.0.0:3000/dashboard', {
+          headers: {
+            host: '192.168.100.25:3080',
+            'x-forwarded-host': '192.168.100.25:3080',
+            'x-forwarded-proto': 'http',
+          },
+        });
+        const res = await middleware(req);
+        expect(res.status).toBe(307);
+        expect(res.headers.get('location')).toBe('http://192.168.100.25:3080/login');
+
+        const csrfReq = new NextRequest('http://0.0.0.0:3000/api/v1/auth/login', {
+          method: 'POST',
+          headers: {
+            host: '127.0.0.1:3000',
+            'x-forwarded-host': 'app.example.org',
+            'x-forwarded-proto': 'https',
+            origin: 'https://app.example.org',
+          },
+        });
+        const csrfRes = await middleware(csrfReq);
+        expect(csrfRes.status).not.toBe(403);
+      } finally {
+        if (prevSecret !== undefined) process.env.NEXTAUTH_SECRET = prevSecret;
+        else delete process.env.NEXTAUTH_SECRET;
+      }
     });
   });
 });

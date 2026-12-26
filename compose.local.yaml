@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     ports: !override
-      - "3000:3000"
+      - "${HOST_APP_BIND_IP:-0.0.0.0}:${HOST_APP_PORT:-3080}:3000"
 
   worker:
     build:

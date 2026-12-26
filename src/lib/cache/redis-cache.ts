@@ -1,6 +1,8 @@
 import Redis from 'ioredis';
 
-const redisUrl = process.env.REDIS_URL || 'redis://:redis_secure_pass_123@localhost:6379';
+const redisUrl =
+  process.env.REDIS_URL ||
+  (process.env.NODE_ENV === 'production' ? '' : 'redis://localhost:6379');
 
 let redisClient: Redis | null = null;
 let isConnected = false;

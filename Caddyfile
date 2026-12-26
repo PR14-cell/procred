@@ -1,7 +1,0 @@
-{
-    admin off
-}
-
-{$APP_DOMAIN} {
-    reverse_proxy app:3000
-}

@@ -16,8 +16,17 @@ const PUBLIC_PATHS = [
 // Allowlist of permitted static file extensions
 const STATIC_EXTENSIONS = /\.(js|css|png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf|eot|webp|map)$/i;
 
+function getPublicOrigin(request: NextRequest): string {
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const proto = forwardedProto || request.nextUrl.protocol.replace(/:$/, '') || 'http';
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost || request.headers.get('host')?.trim() || request.nextUrl.host;
+  return `${proto}://${host}`;
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const publicOrigin = getPublicOrigin(request);
 
   // 1. Static file allowlist restricted strictly to /_next/, /public/, /static/, or favicon.ico
   const isStaticPath =
@@ -90,7 +99,11 @@ export async function middleware(request: NextRequest) {
 
       // Skip requests with Authorization: Bearer <token>
       if (!isBearer) {
-        const host = request.headers.get('host') || request.nextUrl.host;
+        const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+        const directHost = request.headers.get('host')?.trim();
+        const allowedHosts = new Set(
+          [forwardedHost, directHost, request.nextUrl.host].filter(Boolean) as string[]
+        );
         const origin = request.headers.get('origin');
         const secFetchSite = request.headers.get('sec-fetch-site');
         const referer = request.headers.get('referer');
@@ -100,7 +113,7 @@ export async function middleware(request: NextRequest) {
         if (origin) {
           try {
             const originHost = new URL(origin).host;
-            if (originHost === host) {
+            if (allowedHosts.has(originHost)) {
               isValidCsrf = true;
             }
           } catch {
@@ -111,7 +124,7 @@ export async function middleware(request: NextRequest) {
         } else if (referer) {
           try {
             const refererHost = new URL(referer).host;
-            if (refererHost === host) {
+            if (allowedHosts.has(refererHost)) {
               isValidCsrf = true;
             }
           } catch {
@@ -150,7 +163,7 @@ export async function middleware(request: NextRequest) {
   }
 
   if (pathname === '/') {
-    return applySecurityHeaders(NextResponse.redirect(new URL('/login', request.url)));
+    return applySecurityHeaders(NextResponse.redirect(new URL('/login', publicOrigin)));
   }
 
   // For all protected frontend pages (/dashboard, /providers, etc.)
@@ -159,17 +172,17 @@ export async function middleware(request: NextRequest) {
       try {
         const { payload } = await jwtVerify(preAuthToken, getJwtSecret(), { algorithms: ['HS256'] });
         if (payload.authStage === 'mfa_pending') {
-          const mfaUrl = new URL('/login', request.url);
+          const mfaUrl = new URL('/login', publicOrigin);
           mfaUrl.searchParams.set('step', 'mfa');
           return applySecurityHeaders(NextResponse.redirect(mfaUrl));
         }
         if (payload.authStage === 'mfa_enrollment_required' || payload.authStage === 'mfa_enrollment_optional') {
-          const enrollUrl = new URL('/login', request.url);
+          const enrollUrl = new URL('/login', publicOrigin);
           enrollUrl.searchParams.set('step', 'setup-mfa');
           return applySecurityHeaders(NextResponse.redirect(enrollUrl));
         }
         if (payload.authStage === 'password_change_required') {
-          const pwdUrl = new URL('/login', request.url);
+          const pwdUrl = new URL('/login', publicOrigin);
           pwdUrl.searchParams.set('step', 'change-password');
           return applySecurityHeaders(NextResponse.redirect(pwdUrl));
         }
@@ -178,7 +191,7 @@ export async function middleware(request: NextRequest) {
       }
     }
 
-    const loginUrl = new URL('/login', request.url);
+    const loginUrl = new URL('/login', publicOrigin);
     if (pathname !== '/' && pathname !== '/dashboard') {
       loginUrl.searchParams.set('callbackUrl', pathname);
     }
@@ -190,30 +203,30 @@ export async function middleware(request: NextRequest) {
     const { payload } = await jwtVerify(sessionToken, getJwtSecret(), { algorithms: ['HS256'] });
 
     if (payload.authStage === 'mfa_pending') {
-      const mfaUrl = new URL('/login', request.url);
+      const mfaUrl = new URL('/login', publicOrigin);
       mfaUrl.searchParams.set('step', 'mfa');
       return applySecurityHeaders(NextResponse.redirect(mfaUrl));
     }
 
     if (payload.authStage === 'mfa_enrollment_required' || payload.authStage === 'mfa_enrollment_optional') {
-      const enrollUrl = new URL('/login', request.url);
+      const enrollUrl = new URL('/login', publicOrigin);
       enrollUrl.searchParams.set('step', 'setup-mfa');
       return applySecurityHeaders(NextResponse.redirect(enrollUrl));
     }
 
     if (payload.authStage === 'password_change_required') {
-      const pwdUrl = new URL('/login', request.url);
+      const pwdUrl = new URL('/login', publicOrigin);
       pwdUrl.searchParams.set('step', 'change-password');
       return applySecurityHeaders(NextResponse.redirect(pwdUrl));
     }
 
     if (payload.authStage !== 'authenticated') {
-      return applySecurityHeaders(NextResponse.redirect(new URL('/login', request.url)));
+      return applySecurityHeaders(NextResponse.redirect(new URL('/login', publicOrigin)));
     }
 
     return applySecurityHeaders(NextResponse.next());
   } catch {
-    const loginUrl = new URL('/login', request.url);
+    const loginUrl = new URL('/login', publicOrigin);
     loginUrl.searchParams.set('expired', 'true');
     const response = applySecurityHeaders(NextResponse.redirect(loginUrl));
     response.cookies.delete('session_token');

@@ -1,47 +1,44 @@
 /**
  * src/lib/auth/cookies.ts
- * Unified cookie security helper supporting HTTPS reverse proxies and private LAN HTTP testing.
+ * Unified cookie security helper supporting HTTPS reverse proxies, direct LAN/public HTTP IPs, and localhost.
+ *
+ * COOKIE_SECURE modes:
+ * - "false": always omit Secure attribute (direct HTTP deployments on any IP/port)
+ * - "true":  always set Secure attribute (HTTPS-only deployments)
+ * - unset / "auto": detect dynamically per request from x-forwarded-proto, request URL protocol,
+ *                   or NEXTAUTH_URL so the same container works on any HTTP IP or HTTPS domain.
  */
 
 export function isSecureContext(req?: Request): boolean {
-  if (process.env.NODE_ENV !== 'production' && process.env.COOKIE_SECURE === 'false') {
+  const cookieSecureEnv = process.env.COOKIE_SECURE?.trim().toLowerCase();
+  if (cookieSecureEnv === 'false') {
     return false;
   }
-  if (process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production') {
+  if (cookieSecureEnv === 'true') {
     return true;
   }
 
-  // Check headers from reverse proxy (e.g., Nginx Proxy Manager, Cloudflare, Caddy)
+  // Auto-detect per request (supports any host IP, hostname, or reverse proxy)
   if (req) {
-    const proto = req.headers.get('x-forwarded-proto');
-    if (proto === 'https') return true;
-    if (proto === 'http') return false;
+    const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    if (forwardedProto === 'https') return true;
+    if (forwardedProto === 'http') return false;
 
     try {
       const url = new URL(req.url);
       if (url.protocol === 'https:') return true;
-      // If accessing via non-localhost LAN IP over http://, Secure flag MUST be false or browsers reject the cookie
-      const hostname = url.hostname;
-      if (
-        hostname === 'localhost' ||
-        hostname === '127.0.0.1' ||
-        hostname.startsWith('192.168.') ||
-        hostname.startsWith('10.') ||
-        hostname.startsWith('172.')
-      ) {
-        return false;
-      }
+      if (url.protocol === 'http:') return false;
     } catch {
       // Fallback below
     }
   }
 
-  // Default to secure in production when NEXTAUTH_URL is https
+  // Fallback when no request object is available: fail safe to secure in production
   if (process.env.NEXTAUTH_URL?.startsWith('https://')) {
     return true;
   }
 
-  return false;
+  return process.env.NODE_ENV === 'production';
 }
 
 export interface SessionCookieOptions {

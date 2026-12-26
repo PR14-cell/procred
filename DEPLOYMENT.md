@@ -1,96 +1,69 @@
-# Production Deployment & Operational Guide
+# Deployment Guide
 
-This document provides operational instructions for deploying and managing the **Provider Credentialing & Payer Enrollment Management System** in a containerized production environment.
+Deploy with the single canonical `compose.yaml` (plus optional `compose.local.yaml` when building from source). PostgreSQL, Redis, and MinIO stay strictly internal on the `backend` network with zero host port conflicts.
 
----
+## 1. Configure `.env`
 
-## 1. Environment Configuration
+Copy `.env.example` to `.env` and replace every placeholder with a unique generated value:
 
-Create a production `.env` file based on `.env.example`. Ensure strong, cryptographically generated secrets are configured:
-
-```ini
-# Database Passwords (Dual-Role Architecture)
-DB_ADMIN_PASSWORD=strong_random_admin_password_here
-DB_APP_PASSWORD=strong_random_app_password_here
-POSTGRES_DB=credentialing
-
-# Redis Cache & Queues (Correction C2)
-REDIS_PASSWORD=strong_random_redis_password_here
-
-# MinIO S3 Document Storage
-MINIO_USER=minio_admin_user
-MINIO_PASSWORD=strong_random_minio_password_here
-
-# Encryption Key (32-byte / 64-hex-character AES-256-GCM key)
-ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-
-# JWT & Authentication
-NEXTAUTH_SECRET=min_32_chars_random_secret_for_session_tokens
-NEXTAUTH_URL=https://credentialing.yourdomain.com
-INITIAL_ADMIN_PASSWORD=unique_password_for_fresh_install_reset_only
-
-# SMTP Email Configuration
-SMTP_HOST=smtp.mailgun.org
-SMTP_PORT=587
-SMTP_USER=postmaster@yourdomain.com
-SMTP_PASS=your_smtp_password
-SMTP_FROM=notifications@yourdomain.com
-```
-
----
-
-## 2. Docker Compose Production Deployment
-
-The system is deployed using `docker-compose.yml` with 6 runtime services and an on-demand migration runner:
-
-```
-[ Internet ]
-      │
-      ▼
-┌──────────────┐
-│ Caddy Proxy  │ (Ports 80/443, Automatic HTTPS, TLS termination)
-└──────┬───────┘
-       │ internal network (frontend)
-       ▼
-┌──────────────┐      ┌─────────────────────────┐
-│ Next.js App  ├─────►│ BullMQ Worker Container │
-└──────┬───────┘      └────────────┬────────────┘
-       │ internal network (backend)│
-       ├───────────────────────────┼───────────────────────────┐
-       ▼                           ▼                           ▼
-┌──────────────┐            ┌──────────────┐            ┌──────────────┐
-│ PostgreSQL 16│            │   Redis 7    │            │ MinIO Storage│
-│ (Named Vol)  │            │ (Named Vol)  │            │ (Named Vol)  │
-└──────────────┘            └──────────────┘            └──────────────┘
-```
-
-### Deployment Commands
 ```bash
-# Docker Deployment
+cp .env.example .env
+# Generate 64-hex secrets (run once per variable):
+openssl rand -hex 32
+```
 
-The root `compose.yaml` deploys versioned images from GitHub Container Registry. Set `APP_VERSION` once in `.env`; app, worker, and migrations use the corresponding versioned tags. The worker shares the app image and runs `node workers/runner.js`.
+Required variables:
+- `DB_ADMIN_PASSWORD` and `DB_APP_PASSWORD` (**64 hex characters** — validated by `init-db/01-init-roles.sh`)
+- `REDIS_PASSWORD`
+- `MINIO_USER` and `MINIO_PASSWORD`
+- `ENCRYPTION_KEY` (**64 hex characters** — preserve safely across upgrades/restores)
+- `NEXTAUTH_SECRET` (at least 32 characters)
+- `INITIAL_SETUP_TOKEN` (one-time token for `/setup`)
 
-## Local Test
+Optional host/network settings:
+- `HOST_APP_BIND_IP=0.0.0.0` (default: listen on **all** host IPs; set `127.0.0.1` only if a reverse proxy runs on the same host)
+- `HOST_APP_PORT=3080` (default port; change to any free port)
+- `NEXTAUTH_URL=http://<SERVER_IP>:3080` (or `https://your-domain.com`)
+- `COOKIE_SECURE=auto` (automatically sets `Secure` over HTTPS and omits it over direct HTTP)
+- `TRUST_PROXY=true` (set `false` if exposed directly without a reverse proxy)
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` (optional at startup)
 
-Copy `.env.example` to `.env`, replace every placeholder with a unique value, and keep `COOKIE_SECURE=false` for direct local HTTP. Then run:
+## 2. Start the Stack
 
-```powershell
+### Using Published Images (GHCR / Dockge / TrueNAS SCALE)
+```bash
+docker compose pull
+docker compose up -d
+```
+
+### Building Locally From Source
+```bash
 docker compose -f compose.yaml -f compose.local.yaml up --build -d
+```
+
+The `migration` service runs `prisma migrate deploy` once and exits; `app` and `worker` wait for `postgres` (healthy), `redis` (healthy), `minio` (healthy), and `migration` (completed successfully).
+
+## 3. Verify & Bootstrap
+
+```bash
 docker compose ps
 docker compose logs --tail=50 migration app worker
-Invoke-RestMethod http://localhost:3000/api/health
+curl http://localhost:3080/api/health
 ```
 
-The local overlay builds the app, worker, and migration images from this checkout and publishes port 3000.
+Open `http://<SERVER_IP>:3080/setup` (using any IP or hostname pointing to the server), enter `INITIAL_SETUP_TOKEN`, create your `super_admin` account, and enroll TOTP MFA.
 
-## Dockge / TrueNAS
+## 4. Reverse Proxy (Optional HTTPS)
 
-1. Copy the project root to the persistent Dockge stack directory and configure `.env` from `.env.example`.
-2. Set `APP_VERSION` to a published release and configure `NEXTAUTH_URL`, `COOKIE_SECURE=true`, and SMTP for the deployment.
-3. Deploy with `docker compose pull` and `docker compose up -d`. The migration runs once and app/worker wait for its success.
-4. Verify `docker compose ps`, the HTTPS `/api/health` endpoint, and the migration/app/worker logs.
+Point Nginx Proxy Manager, Caddy, Traefik, or Cloudflare Tunnel to `http://<SERVER_IP>:3080` (or `http://127.0.0.1:3080` if `HOST_APP_BIND_IP=127.0.0.1`). Forward standard headers:
+- `Host` / `X-Forwarded-Host`
+- `X-Forwarded-Proto` (`https`)
+- `X-Forwarded-For`
 
-GitHub Actions publishes app/worker and migration images to `ghcr.io/pr14-cell` on pushes to `main` and version tags such as `v1.0.3`. See `UPGRADE.md`, `ROLLBACK.md`, and `BACKUP-RESTORE.md` before production changes.
+With `COOKIE_SECURE=auto`, HSTS and `Secure` cookies turn on automatically when `X-Forwarded-Proto: https` is present.
 
-The named volumes `pgdata`, `redisdata`, `miniodata`, and `backups_data` retain database, queue, object-storage, and application backup data across image replacements. Never run `docker compose down -v` or remove these volumes during an upgrade.
-  "status": "ok",
+## 5. Backups & Upgrades
+
+Named volumes (`provider_credentialing_pgdata`, `provider_credentialing_redisdata`, `provider_credentialing_miniodata`, `provider_credentialing_backups`) persist data across image updates. **Never run `docker compose down -v`.**
+
+See [BACKUP-RESTORE.md](BACKUP-RESTORE.md), [UPGRADE.md](UPGRADE.md), and [ROLLBACK.md](ROLLBACK.md) for operational procedures.

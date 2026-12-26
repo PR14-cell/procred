@@ -97,16 +97,33 @@ describe('Auth & Session Foundation', () => {
     expect(response.headers.get('location')).toBeNull();
   });
 
-  it('should enforce secure cookies in production and keep authenticated cookies browser-session scoped', () => {
+  it('should default to secure cookies in production, honor explicit COOKIE_SECURE=false for direct HTTP hosting, and keep cookies browser-session scoped', () => {
     vi.stubEnv('NODE_ENV', 'production');
-    vi.stubEnv('COOKIE_SECURE', 'false');
 
     try {
+      // Fail safe to Secure when no request or explicit override is present
+      vi.stubEnv('COOKIE_SECURE', '');
+      vi.stubEnv('NEXTAUTH_URL', '');
       expect(isSecureContext()).toBe(true);
       const options = getSessionCookieOptions();
       expect(options.secure).toBe(true);
       expect(options.httpOnly).toBe(true);
       expect(options.expires).toBeUndefined();
+
+      // Auto mode sets Secure based on request protocol / reverse proxy header
+      vi.stubEnv('COOKIE_SECURE', 'auto');
+      expect(isSecureContext(new Request('http://192.168.100.10:3080/api/v1/auth/login'))).toBe(false);
+      expect(
+        isSecureContext(
+          new Request('http://127.0.0.1:3000/api/v1/auth/login', {
+            headers: { 'x-forwarded-proto': 'https' },
+          })
+        )
+      ).toBe(true);
+
+      // Explicit COOKIE_SECURE=false allows direct HTTP access on any IP
+      vi.stubEnv('COOKIE_SECURE', 'false');
+      expect(isSecureContext()).toBe(false);
     } finally {
       vi.unstubAllEnvs();
     }
